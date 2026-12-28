@@ -93,7 +93,7 @@ module hornet_board #(
     output logic [9:0]  vid_x, vid_y,
     output logic [7:0]  vid_r, vid_g, vid_b,
     output logic        vid_hb, vid_vb, vid_hs, vid_vs,
-    output logic        vid_f1,         // interlaced: 1 in the field of the even lines (sys/ascal.vhd's i_fl)
+    output logic        vid_f1,         // interlaced: 1 in the field of the odd lines
     input  logic        opt15,          // a 24 kHz raster goes out at 15 kHz, interlaced
     output logic        vid_overrun,
 
@@ -804,7 +804,7 @@ always_ff @(posedge clk) begin
                 if (!o_fld && o_vpos == 10'd262) begin o_vpos <= 10'd0; o_fld <= 1'b1; end
                 else o_vpos <= o_vpos + 10'd1;
                 // inside vsync: hps_io reads it at vsync's end, the scaler with the picture
-                if (o_vpos == 10'd256) vid_f1 <= o_fld;
+                if (o_vpos == 10'd256) vid_f1 <= !o_fld;
             end else begin
                 o_lclk <= o_lclk + 16'd1;
                 if (o_pph == 3'd4) begin o_pph <= 3'd0; o_hpix <= o_hpix + 10'd1; end
@@ -818,7 +818,7 @@ always_ff @(posedge clk) begin
                 o_lclk <= 16'd0; o_hpix <= 10'd0; o_pph <= 3'd0; o_vpos <= 10'd0; o_fld <= 1'b0;
             end
         end
-        if (!il) vid_f1 <= g_frame && il_nx;
+        if (!il) vid_f1 <= 1'b0;
     end
 end
 logic        clut_we;

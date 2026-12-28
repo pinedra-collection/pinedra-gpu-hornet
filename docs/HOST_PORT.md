@@ -96,7 +96,7 @@ The keyboard comes as key events only (`J` in CONF_STR, not `J1`); player 2's pa
 With 15 kHz chosen (status bit 25 at 0) and the raster in force the 24 kHz one, the core sends the picture out at 15.33 kHz
 interlaced: Thrill Drive and Teraburst, which have no 15 kHz mode, and any game from a load or a reset until it writes the
 Voodoo's timing. The game's vblank, 0x2008 and the swaps stay as they are. Each of the game's frames is one field, the even
-lines and the odd in turn. The panel is then on lines 8-77 of each field.
+lines and the odd in turn (VGA_F1 = 1 with the odd). The panel is then on lines 8-77 of each field.
 
 The game's DIP byte is `0x7A ^ status[32:25]` with bit 1 of 0x8014 set, else `0x7B ^ status[32:25]` (Gradius IV's;
 bit 0 is Monitor Type, 1 for 24 kHz): Monitor Type bit 25, 0 for 15 kHz, Screen Flip (V) 30,
