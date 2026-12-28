@@ -74,12 +74,14 @@ localparam CONF_STR = {
 	"O[31],Screen Flip (H),Off,On;",
 	"O[32],Skip Post,On,Off;",
 	"-;",
+	// the game's test switch: the ARM presses it when 0x2018 bit 62 flips
+	"R[62],Service Mode;",
 	// Pinedra's daemon shows it (0x60, bits 0 and 1) and watches it (0x2018 bit 63)
 	"h0H1R[63],Quit to Pinedra Collection;",
 	"R[0],Reset and close OSD;",
 	// Pinedra's bit order: joystick bits 4-11 are A, B, X, Y, L, R, Select, Start. J, not J1, which has
 	// Main turn the keyboard into a joystick: the keys go to the ARM as the input ring's key events
-	"J,Power Up,Shot,Missile,Pause,Test,Service,Coin,Start;",
+	"J,Power Up,Shot,Missile,Pause,-,-,Coin,Start;",
 	"jn,A,B,X,Y,L,R,Select,Start;",
 	"V,v",`BUILD_DATE
 };
@@ -170,7 +172,7 @@ wire        c_req, c_ack;
 wire [18:0] c_addr;
 wire [127:0] c_rdata;
 wire        s_read, s_waitn, s_rvalid;
-wire [25:0] s_addr;
+wire [27:0] s_addr;
 wire [10:0] s_burst;
 wire [31:0] s_rdata, s_rdata_hi;
 
@@ -284,10 +286,10 @@ hornet_board board (
 	.dsp_dbg_we(1'b0), .dsp_dbg_wsel(8'd0), .dsp_dbg_widx(6'd0), .dsp_dbg_wdata(64'h0)
 );
 
-// port S as master 8: frame-buffer offsets onto vraster's FB_BASE
+// port S as master 8
 assign m_read[8]  = s_read;
 assign m_write[8] = 1'b0;
-assign m_addr[8]  = 32'h3F40_0000 + {6'h0, s_addr};
+assign m_addr[8]  = {4'h3, s_addr};
 assign m_burst[8] = s_burst;
 assign m_be[8]    = 4'hF;
 assign m_wdata[8] = 32'h0;

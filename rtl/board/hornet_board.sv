@@ -80,7 +80,7 @@ module hornet_board #(
     // port S: Voodoo frame-buffer reads, an Avalon-MM read master (bursts; byte address of a
     // 32-bit word, relative to the frame buffer as the v_* ports' offsets)
     output logic        s_read,
-    output logic [25:0] s_addr,
+    output logic [27:0] s_addr,
     output logic [10:0] s_burst,
     input  logic        s_waitn,
     input  logic        s_rvalid,
@@ -216,12 +216,14 @@ logic [31:0] kv_q, ks_wdata;
 logic [3:0]  ks_we;
 logic [31:0] kv_qb [3];
 logic [1:0]  kv_qs;                // the quarter the read is from
-wire  [1:0]  ks_q3 = k037122_reg[13][2] ? 2'd3 : 2'd2;     // the third block's quarter
+// the block a write is for. Bit by bit: from a compare with ctl2 bit 2 ? 2'd3 : 2'd2 Quartus 17.0.2 built
+// an enable for the second quarter while the bit is set (LESSONS_LEARNED.md)
+wire  [2:0]  ks_hit = {ks_addr[14] && ks_addr[13] == k037122_reg[13][2], !ks_addr[14] && ks_addr[13], !ks_addr[14] && !ks_addr[13]};
 genvar gk;
 generate for (gk = 0; gk < 3; gk++) begin : g_ksram
     hornet_dpram #(.AW(13), .DW(32)) u_ksram (
         .clk,
-        .a_addr(ks_addr[12:0]), .a_be(ks_addr[14:13] == (gk == 2 ? ks_q3 : 2'(gk)) ? ks_we : 4'b0), .a_wdata(ks_wdata), .a_rdata(),
+        .a_addr(ks_addr[12:0]), .a_be(ks_hit[gk] ? ks_we : 4'b0), .a_wdata(ks_wdata), .a_rdata(),
         .b_addr(kv_addr[12:0]), .b_be(4'b0), .b_wdata(32'h0), .b_rdata(kv_qb[gk])
     );
 end endgenerate
@@ -309,7 +311,7 @@ hornet_pulse u_sboot (.clk_a(clk), .a(ev_dsp_reset), .clk_b(clk_dsp), .b(dsp_boo
 hornet_pulse u_sirq0 (.clk_a(clk), .a(dsp_irq_assert[0]), .clk_b(clk_dsp), .b(dsp_irq[0]));
 hornet_pulse u_sirq1 (.clk_a(clk), .a(dsp_irq_assert[1]), .clk_b(clk_dsp), .b(dsp_irq[1]));
 
-sharc2_core #(.DM_WORDS(28672), .DMA_LOCK(0), .DMA_PACK(1), .SUBSET(1), .ONE_FADD(1), .SH_FAST(1)) dsp (  // docs/HACKS.md
+sharc2_core #(.DM_WORDS(30720), .DMA_LOCK(0), .DMA_PACK(1), .SUBSET(1), .ONE_FADD(1), .SH_FAST(1)) dsp (  // docs/HACKS.md
     .clk(clk_dsp), .reset(dsp_reset), .ce(dsp_ce), .boot(dsp_boot), .serial(1'b0),
     .ext_req(dx_req), .ext_we(dx_we), .ext_x(dx_x), .ext_addr(dx_addr), .ext_wdata(dx_wdata),
     .ext_ack(dx_ack), .ext_rdata(dx_rdata), .ext_post(dx_post),

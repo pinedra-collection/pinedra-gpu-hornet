@@ -24,25 +24,17 @@ function automatic logic [7:0] alias_reg(input logic [7:0] r);
     return r[5] ? b + 8'h20 : b;
 endfunction
 
-// IEEE single to fixed point with `fb` fraction bits (MAME float_to_int64, float_to_int32), in two
-// clocks: the magnitude (fmag64, fmag32: shifted, saturated), then the sign (fsgn)
-function automatic logic [63:0] fmag64(input logic [31:0] d, input int fb);
+// IEEE single to fixed point (MAME float_to_int64, float_to_int32), in two clocks: the magnitude as
+// x.4, x.12 (32 bits) and 32.32, shifted once and each saturated, then the sign (fsgn)
+function automatic logic [127:0] fmag(input logic [31:0] d);
     logic signed [12:0] e;
     logic [63:0] m;
-    e = $signed({5'b0, d[30:23]}) - 13'sd150 + 13'(fb);
+    e = $signed({5'b0, d[30:23]}) - 13'sd118;
     m = {40'h0, 1'b1, d[22:0]};
     if (e < 0) m = (e > -13'sd64) ? m >> (-e) : 64'h0;
-    else       m = (e < 13'sd64) ? m << e : 64'h7FFF_FFFF_FFFF_FFFF;
-    return m;
-endfunction
-function automatic logic [31:0] fmag32(input logic [31:0] d, input int fb);
-    logic signed [12:0] e;
-    logic [31:0] m;
-    e = $signed({5'b0, d[30:23]}) - 13'sd150 + 13'(fb);
-    m = {8'h0, 1'b1, d[22:0]};
-    if (e < 0) m = (e > -13'sd32) ? m >> (-e) : 32'h0;
-    else       m = (e < 13'sd32) ? m << e : 32'h7FFF_FFFF;
-    return m;
+    else       m = m << e[5:0];
+    return {(e < 13'sd60) ? m[59:28] : 32'h7FFF_FFFF, (e < 13'sd52) ? m[51:20] : 32'h7FFF_FFFF,
+            (e < 13'sd64) ? m : 64'h7FFF_FFFF_FFFF_FFFF};
 endfunction
 function automatic logic signed [63:0] fsgn(input logic [31:0] d, input logic [63:0] m);
     return d[31] ? -$signed(m) : $signed(m);
@@ -55,6 +47,10 @@ logic [23:0] fogColor;
 logic [31:0] textureMode, tLOD, texBaseAddr;
 logic signed [15:0] vAx, vAy, vBx, vBy, vCx, vCy;            // 12.4
 logic signed [31:0] startA, dAdX, dAdY;                       // 12.12
+// R, G, B: 12.12 too, but only bits 12-23 reach a pixel, so sums are mod 2^24; the gradients have the
+// 4 bits more that the sub-pixel adjustment shifts out
+logic [23:0] startC [3];
+logic [27:0] dCdX [3], dCdY [3];
 logic signed [63:0] startS, dSdX, dSdY, startT, dTdX, dTdY;   // 32.32 (TMU)
 logic signed [63:0] startW, dWdX, dWdY;                       // 32.32 (FBI and TMU alike here)
 logic [31:0] tri_sign;                                       // the triangle command's data
@@ -78,6 +74,9 @@ task automatic reg_write(input logic [7:0] r, input logic [3:0] c, input logic [
     8'h25: vBy <= 16'(fsgn(d, 64'(m4)));
     8'h26: vCx <= 16'(fsgn(d, 64'(m4)));
     8'h27: vCy <= 16'(fsgn(d, 64'(m4)));
+    8'h28, 8'h29, 8'h2a: startC[r[1:0]] <= 24'(fsgn(d, 64'(m12)));
+    8'h30, 8'h31, 8'h32: dCdX[r[1:0]] <= 28'(fsgn(d, 64'(m12)));
+    8'h38, 8'h39, 8'h3a: dCdY[r[1:0]] <= 28'(fsgn(d, 64'(m12)));
     8'h2c: startA <= 32'(fsgn(d, 64'(m12)));
     8'h34: dAdX <= 32'(fsgn(d, 64'(m12)));
     8'h3c: dAdY <= 32'(fsgn(d, 64'(m12)));

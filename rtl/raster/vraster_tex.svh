@@ -34,7 +34,8 @@ function automatic logic [31:0] texel_argb(input logic [3:0] f, input logic [15:
     4'd11: return {pex(1, {7'h0, v[15]}), pex(5, {3'h0, v[14:10]}), pex(5, {3'h0, v[9:5]}), pex(5, {3'h0, v[4:0]})};
     4'd12: return {pex(4, {4'h0, v[15:12]}), pex(4, {4'h0, v[11:8]}), pex(4, {4'h0, v[7:4]}), pex(4, {4'h0, v[3:0]})};
     4'd13: return {v[15:8], lo, lo, lo};
-    default: return 32'h0;                              // palette and NCC formats: unused
+    4'd5:  return {8'hFF, 24'h0};                       // P8: the colour from the palette RAM
+    default: return 32'h0;                              // the other palette and NCC formats: unused
     endcase
 endfunction
 

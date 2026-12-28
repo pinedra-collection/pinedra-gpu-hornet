@@ -11,8 +11,9 @@ Census over attract (frames 0-30000) and play (0-15000, coin at 4400), 39.3 M tr
 (`scripts/mame_voodoo_census.py`, `debug/gradius4-vcensus-{attract,play}/census.txt`):
 
 - Triangles through the alternate register map, float registers only: vertices A/B/C, and start,
-  dX, dY of A, S, T, W (63%) or of W alone (37%, flat colour from `color1`). No R/G/B or Z
-  iteration, no fixed-point triangle registers.
+  dX, dY of A, S, T, W (63%) or of W alone (37%, flat colour from `color1`). No Z
+  iteration, no fixed-point triangle registers. R/G/B iterate in thrilldgeu alone, for the chart on
+  its result screen (`fbzColorPath` 0F440030, 6 triangles a picture).
 - `fbzColorPath` (37 values): texture always on, sub-pixel adjust always on; the colour and
   alpha combine with most selectors in use (rgbselect texture or color1; alpha select iterated
   A, texture, color1; local select, mselect 0-4, sub clocal, add, reverse, invert on both
@@ -29,9 +30,13 @@ Census over attract (frames 0-30000) and play (0-15000, coin at 4400), 39.3 M tr
 - Commands: triangle, fast fill, swap buffer, nop; status reads. Texture memory writes
   (uploads, 7.9 M words); no LFB writes.
 - Fog: `fogMode` 0 in gradius4 (its table and colour are written). nbapbp has 1 throughout, the
-  table's fog alone; built is that (`fog_mix`), and simulation reports any other bit with it.
-- Not used: stipple, alpha planes, NCC
-  formats, palette, LOD dithering, trilinear, detail texture.
+  table's fog alone, and terabrst and thrilldgeu have 0 or 1; built is that (`fog_mix`), and
+  simulation reports any other bit with it.
+- P8 textures: thrilldgeu only, a third of its triangles in play (9,000 frames of attract and of
+  play). The palette is loaded whole, 256 entries through nccTable0, always with later texture
+  register writes before the next P8 triangle, so MAME's deferred reload of it never shows.
+- Not used: stipple, alpha planes, NCC formats, the other palette formats, LOD dithering,
+  trilinear, detail texture.
 
 ## Shape
 

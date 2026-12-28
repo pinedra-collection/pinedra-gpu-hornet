@@ -287,8 +287,10 @@ logic [21:0] texw_a;                    // a texture write's byte address
 logic [31:0] c_m4, c_m12;               // c_data's float magnitude as x.4, x.12, 32.32
 logic [63:0] c_m32;
 logic signed [4:0] sub_dx, sub_dy;      // the sub-pixel adjustment: 8 - vertex A's fraction
-logic signed [31:0] adj_ay, adj_ax, adj_a;   // its products (y, x) and their sums
-logic signed [63:0] adj_wy, adj_wx, adj_sy, adj_sx, adj_ty, adj_tx, adj_w, adj_s, adj_t;
+logic        adj_add;                   // its sums (adj_*, vraster_tri.svh) are ready
+logic signed [31:0] adj_a;
+logic signed [63:0] adj_w, adj_s, adj_t;
+logic [27:0] adj_c [3];
 
 // the registers the next triangle may write while the last one's spans drain: vertices, starts,
 // gradients and triangleCMD (integer and float forms), color1; the pipeline keeps its own (tr_*)
@@ -325,7 +327,7 @@ always_ff @(posedge clk) begin
     else if (x_adv) x_v <= 1'b0;
     if (x_adv) begin
         e_v <= x_v; c_addr <= x_addr; c_data <= x_data;
-        c_m4 <= fmag32(x_data, 4); c_m12 <= fmag32(x_data, 12); c_m32 <= fmag64(x_data, 32);
+        {c_m4, c_m12, c_m32} <= fmag(x_data);
     end
     ex_q <= ex_now;
     if (reset) begin f_rdv <= 1'b0; p_wp <= '0; p_rp <= '0; x_v <= 1'b0; e_v <= 1'b0; end
@@ -367,12 +369,6 @@ always_ff @(posedge clk) begin
                     end
                 end
                 8'h20, 8'h40: begin
-                    // MAME triangle(): the sub-pixel adjustment, written back to the registers
-                    // (products here, sums in C_ADJ, added in C_ADJ2)
-                    adj_ay <= sub_dy * dAdY;          adj_ax <= sub_dx * dAdX;
-                    adj_wy <= 64'(sub_dy) * dWdY;     adj_wx <= 64'(sub_dx) * dWdX;
-                    adj_sy <= 64'(sub_dy) * dSdY;     adj_sx <= 64'(sub_dx) * dSdX;
-                    adj_ty <= 64'(sub_dy) * dTdY;     adj_tx <= 64'(sub_dx) * dTdX;
                     cs <= C_ADJ;
                 end
                 default: ;
@@ -380,15 +376,9 @@ always_ff @(posedge clk) begin
             end
         end
         C_ADJ: begin
-            adj_a <= (adj_ay + adj_ax) >>> 4; adj_w <= (adj_wy + adj_wx) >>> 4;
-            adj_s <= (adj_sy + adj_sx) >>> 4; adj_t <= (adj_ty + adj_tx) >>> 4;
             if (!tag_clr) cs <= C_ADJ2;                 // the texture cache's tags are clear
         end
         C_ADJ2: begin
-            if (fbzColorPath[26]) begin
-                startA <= startA + adj_a; startW <= startW + adj_w;
-                startS <= startS + adj_s; startT <= startT + adj_t;
-            end
             tri_go <= 1'b1; cs <= C_TRI;
         end
         C_FILL: if (fill_done) cs <= C_IDLE;
@@ -397,6 +387,14 @@ always_ff @(posedge clk) begin
         C_TEXW: if (io_memTex_waitRequestn) cs <= C_IDLE;
         default: cs <= C_IDLE;
         endcase
+
+        // MAME triangle(): the sub-pixel adjustment, written back to the registers before the first
+        // row's parameters are taken from them (T_ROW0)
+        if (adj_add && fbzColorPath[26]) begin
+            startA <= startA + (adj_a >>> 4); startW <= startW + (adj_w >>> 4);
+            startS <= startS + (adj_s >>> 4); startT <= startT + (adj_t >>> 4);
+            for (int k = 0; k < 3; k++) startC[k] <= startC[k] + adj_c[k][27:4];
+        end
 
         sub_dx <= 5'sd8 - $signed({1'b0, vAx[3:0]});
         sub_dy <= 5'sd8 - $signed({1'b0, vAy[3:0]});

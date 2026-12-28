@@ -342,90 +342,74 @@ endfunction
 // The shifter: every form as one left rotate (by k) of x, the bits kept (m), the bits filled with
 // a sign bit (f, sg) and Rn ORed in; the masks and the sign bit are worked out beside the rotate.
 // shifter_ref is MAME's form for form (compute.hxx), kept for sim/shifter_tb
-function automatic xres_t shifter(input logic [5:0] sop_in, input logic [31:0] sval, input logic imm,
+function automatic xres_t shifter(input logic [5:0] sop, input logic [31:0] sval, input logic imm,
                                   input logic [3:0] rn, input logic [31:0] x, input logic [31:0] rnv,
                                   input logic lite);
+    // rs = the rotated operand under m, the sign sg under f. The masks' edges come from the count
+    // and the length alone, for every operation at once (lt_*), and the operation chooses among
+    // them last: it is what comes latest.
     xres_t o;
-    logic [5:0]  sop;
-    logic [31:0] r, a, rot, m, f, ones_r, mk, rs;
-    logic signed [7:0] sh8;
-    logic signed [31:0] sh, shx;
-    logic [5:0]  bitn, len, l, n;
+    logic [31:0] r, a, rot, m, f, rs, lt_k, lt_r, lt_l, lt_e;
+    logic [5:0]  bitn, len, l;
+    logic [6:0]  e;
     logic [4:0]  k;
-    logic        sg, wr, orn, zpre;
+    logic        wr, sg, c8, neg, in_n, in_p, pos, c0, over, fok;
+    logic        is_sh, is_ash, is_ext, is_dep, fill;
     o = '0;
-    sop = sop_in;
     a = 32'h0;
     wr = 1'b1;
-    sh8 = sval[7:0];
-    sh = imm ? {{24{sh8[7]}}, sh8} : $signed(sval);
+    o.aclr = SZ | SV | SS;
+    // the count: 8 bits signed (an immediate, or 08's register), else 32
+    c8 = imm || sop == 6'h08;
+    neg = c8 ? sval[7] : sval[31];
+    in_n = (&sval[7:5]) && (c8 || (&sval[31:8]));      // -32 to -1
+    in_p = !(|sval[7:5]) && (c8 || !(|sval[31:8]));    // 0 to 31
+    c0 = sval[4:0] == 5'd0;
+    pos = !neg && !(in_p && c0);
+    // a field: its position and length
     bitn = sval[5:0]; len = sval[11:6];
     l = (len > 6'd32) ? 6'd32 : len;
-    mk = (l >= 6'd32) ? 32'hFFFF_FFFF : ((32'h1 << l) - 32'h1);
-    o.aclr = SZ | SV | SS;
-    k = 5'd0; m = 32'h0; f = 32'h0; sg = 1'b0; orn = 1'b0; zpre = 1'b0;
-    case (sop)
-    6'h00, 6'h08: begin
-        shx = (sop == 6'h08 && !imm) ? {{24{sh8[7]}}, sh8} : sh;
-        k = shx[4:0];
-        if (shx < 0) begin
-            if (shx > -32) begin
-                n = 6'(-shx);
-                m = 32'hFFFF_FFFF >> n;
-                if (sop == 6'h08 && !imm) begin f = ~m; sg = x[31]; end
-            end
-        end else begin
-            if (shx < 32) m = 32'hFFFF_FFFF << shx[4:0];
-            if (shx > 0) a |= SV;
-        end
-        orn = sop == 6'h08;
-        zpre = sop == 6'h08 && imm;              // OR LSHIFT by an immediate: SZ before the OR
+    e = {1'b0, bitn} + {1'b0, l};
+    over = {1'b0, bitn} + {1'b0, len} > 7'd32;
+    fok = len != 6'd0 && !bitn[5];
+    for (int i = 0; i < 32; i++) begin
+        lt_k[i] = 5'(i) < sval[4:0];                   // below the count, or the field's position
+        lt_r[i] = 6'(i) + {1'b0, sval[4:0]} < 6'd32;   // below 32 - the position
+        lt_l[i] = 6'(i) < len;                         // below the length
+        lt_e[i] = 7'(i) < e;                           // below the field's end
     end
-    6'h01: if (!lite) begin
-        if (sh < 0) begin
-            n = (sh > -32) ? 6'(-sh) : 6'd31;
-            k = 5'(6'd32 - n);
-            m = 32'hFFFF_FFFF >> n; f = ~m; sg = x[31];
-        end else begin
-            k = sh[4:0];
-            if (sh < 32) m = 32'hFFFF_FFFF << sh[4:0];
-            if (sh > 0) a |= SV;
-        end
-    end
-    6'h02: begin
-        k = sh[4:0]; m = 32'hFFFF_FFFF;
-        if (!imm && sh > 0) a |= SV;
-    end
-    6'h10, 6'h11, 6'h12, 6'h13, 6'h19: begin
-        if (len != 0 && bitn < 32) begin
-            ones_r = 32'hFFFF_FFFF >> bitn;
-            case (sop)
-            6'h10: begin k = 5'(6'd32 - bitn); m = mk & ones_r; f = mk & ~ones_r; sg = x[31]; end
-            6'h12: begin
-                k = 5'(6'd32 - bitn);
-                if ({1'b0, bitn} + {1'b0, len} > 7'd32) m = ones_r;
-                else begin
-                    m = mk;
-                    if (l < 6'd32) begin f = ~mk; sg = x[5'(bitn + l - 6'd1)]; end
-                end
-            end
-            6'h13: if (!lite) begin
-                k = bitn[4:0]; m = mk << bitn;
-                if (l < 6'd32) begin f = ~mk << bitn; sg = x[5'(l - 6'd1)]; end
-            end
-            default: if (!lite || sop == 6'h19) begin k = bitn[4:0]; m = mk << bitn; end      // 11, 19
-            endcase
-        end
-        orn = sop == 6'h19;
-        if ({1'b0, bitn} + {1'b0, len} > 7'd32) a |= SV;
-    end
-    default: ;
-    endcase
+    is_sh  = sop == 6'h00 || sop == 6'h08 || (sop == 6'h01 && !lite);
+    is_ash = (sop == 6'h01 && !lite) || (sop == 6'h08 && !imm);
+    is_ext = sop == 6'h10 || sop == 6'h12;
+    is_dep = sop == 6'h19 || ((sop == 6'h11 || sop == 6'h13) && !lite);
+    // left by the count or the position; an extract right by the position
+    k = is_ext ? -sval[4:0] : sval[4:0];
     rot = (x << k) | (x >> (6'd32 - {1'b0, k}));
+    // 12's sign is the field's top bit, 13's the operand's bit under the length
+    sg = (sop == 6'h12) ? x[5'(e - 7'd1)] : (sop == 6'h13) ? x[5'(l - 6'd1)] : x[31];
+    m = 32'h0; f = 32'h0;
+    if (is_sh) begin
+        m = neg ? (lt_k & {32{in_n}}) : (~lt_k & {32{in_p}});
+        // 01's sign fills from any count; 08's not at -32 or under
+        fill = is_ash && neg && (sop == 6'h01 || (in_n && !c0));
+        f = ~m & {32{fill}};
+    end else if (sop == 6'h02) m = 32'hFFFF_FFFF;
+    else if (is_ext && fok) begin
+        m = lt_r & lt_l;
+        f = (sop == 6'h10) ? lt_l & ~lt_r : ~lt_l & {32{!over}};
+    end else if (is_dep && fok) begin
+        m = ~lt_k & lt_e;
+        f = (sop == 6'h13) ? ~lt_e : 32'h0;
+    end
     rs = (rot & m) | (f & {32{sg}});
-    r = orn ? rnv | rs : rs;
+    r = (sop == 6'h08 || (sop == 6'h19)) ? rnv | rs : rs;
+    if ((is_sh || (sop == 6'h02 && !imm)) && pos) a |= SV;
     case (sop)
-    6'h00, 6'h08, 6'h01, 6'h02, 6'h10, 6'h11, 6'h12, 6'h13, 6'h19: if ((zpre ? rs : r) == 0) a |= SZ;
+    6'h00, 6'h08, 6'h01, 6'h02, 6'h10, 6'h11, 6'h12, 6'h13, 6'h19: begin
+        if (sop[4] && over) a |= SV;
+        // OR LSHIFT by an immediate: SZ before the OR
+        if ((sop == 6'h08 && imm ? rs : r) == 0) a |= SZ;
+    end
     6'h30, 6'h31, 6'h32: begin
         r = x;
         if (sval < 32) begin

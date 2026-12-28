@@ -85,7 +85,8 @@ inputs. What the specification leaves open:
 | 0x8000 | the SHARC's write count is `st_dsp_wr`: `comm_sharc[0]` only, not the bank word; both counts are 0 at a session's start. Written before the epoch is acknowledged |
 | 0x60, 0x68 | cleared when the core is loaded, not by a reset: the daemon writes them once a load |
 | 0x2008 | written just after each vblank starts, count and buffer, and again with the same count when a line of the frame first comes from another buffer. The game swaps after the vblank, so the word of the vblank itself names the buffer of the frame that ended, and the second one the buffer of the frame to come. After a reset the picture is black behind the tilemap until the first swap, whatever buffer the word names |
-| 0x2018 | the OSD's "Reset and close OSD" flips bit 0 |
+| 0x2018 | the OSD's "Reset and close OSD" flips bit 0, "Service Mode" bit 62 |
+| 0x8010 | the panel, written by the ARM: bit 0 on, bits 27:3 the address (8-aligned) in 0x30000000 to 0x3FFFFFFF. 132 x 70 pixels, RGB565, 264 bytes a row, the top row first, shown at left 372, top 8 of the 512-wide picture in place of both layers, through the Voodoo's CLUT like the 3D picture. Read once a frame, a line before line 0. The core writes {1, 0} after a load and after the OSD's or the HPS's reset: 0x8014 = 1 says it has the panel, so the ARM writes the low word alone |
 | 0x2020-0x2037 | 0 (Pinedra's debug words) |
 | Addresses | 0x30000000 plus the low 28 bits, whatever the command says |
 

@@ -1185,7 +1185,7 @@ always_comb begin
 
     if (run_h) begin
         x_hclk = 1'b1;
-        c.usrc = get_ureg(c, usrc_sel(x_op));
+        c.usrc = get_ureg(c, x_usel);
         dag_ports(c);
         execute_op(c, x_op, (xph == XS_EXEC) ? rq_n.pre_cond : x_rq.pre_cond);
         // the accesses' post-modifies join the handler's
@@ -1341,7 +1341,6 @@ always_comb begin
 end
 // X reads the register XS_STEP's post-modify names, or the universal register's
 logic [7:0] x_usel;
-assign x_usel = usrc_sel(x_op);
 always_comb begin
     logic hclk;
     // D latches only at an instruction's end, which in XS_EXEC is the handler's clock: the phase
@@ -1758,6 +1757,7 @@ always_ff @(posedge clk) begin
             xph <= XS_EXEC;
             x_pc <= d_pc;
             x_op <= pm_q;
+            x_usel <= usrc_sel(pm_q);
             x_dec <= d_dec;
             x_ax <= fwd_e(d_dec.i_ax); x_ay <= fwd_e(d_dec.i_ay);
             x_mx <= fwd_e(d_dec.i_mx); x_my <= fwd_e(d_dec.i_my);

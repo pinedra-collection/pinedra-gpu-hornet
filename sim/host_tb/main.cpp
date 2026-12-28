@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
     arm.epoch = rd32(CTRL + 0x30) >> 20;
     auto up = [&]() {
         until([&] { return rd32(CTRL + 0x10) == 0x544E4850 && rd32(CTRL + 0x3C) == 0xFFFFFFFF; }, 20000, "identity");
-        if (rd32(CTRL + 0x14) != 1 || rd64(CTRL + 0xC0) != 0x544E485000010011ull || rd64(CTRL + 0x58) != 0x10000ull || rd64(CTRL + 0x18) != 0)
+        if (rd32(CTRL + 0x14) != 1 || rd64(CTRL + 0xC0) != 0x544E485000010011ull || rd64(CTRL + 0x58) != 0x10000ull || rd64(CTRL + 0x8010) != 1ull << 32 || rd64(CTRL + 0x18) != 0)
             FAIL("identity words");
     };
     up();
@@ -303,8 +303,8 @@ int main(int argc, char **argv) {
     t->joy0 = 0x810; for (int k = 0; k < 400; k++) clock1();
     t->joy1 = 0x021; for (int k = 0; k < 400; k++) clock1();
     t->status |= 1ull << 25; for (int k = 0; k < 10; k++) clock1();
-    t->status |= 1ull << 63; for (int k = 0; k < 100; k++) clock1();
-    t->status &= ~(1ull << 63); for (int k = 0; k < 600; k++) clock1();
+    t->status |= 3ull << 62; for (int k = 0; k < 100; k++) clock1();
+    t->status &= ~(3ull << 62); for (int k = 0; k < 600; k++) clock1();
     uint32_t v0 = rd32(CTRL + 0x2008);
     t->fb_shown = 0x3F430000;
     for (int v = 0; v < 3; v++) { t->vblank = 1; for (int k = 0; k < 500; k++) clock1(); t->vblank = 0; for (int k = 0; k < 500; k++) clock1(); }
@@ -316,7 +316,7 @@ int main(int argc, char **argv) {
         if (e != x) FAIL("input event %d: %016llX, expected %016llX", i, (unsigned long long)e, (unsigned long long)x);
     }
     if (rd64(CTRL + 0x2010) != t->status) FAIL("option word");
-    if ((rd32(CTRL + 0x201C) ^ trig) != 0x80000000) FAIL("pulsed line");
+    if ((rd32(CTRL + 0x201C) ^ trig) != 0xC0000000) FAIL("pulsed lines");
     if (rd32(CTRL + 0x200C) != 0x3F430000 || rd32(CTRL + 0x2008) != 3) FAIL("display word %08X %08X (was %08X)", rd32(CTRL + 0x200C), rd32(CTRL + 0x2008), v0);
     // a swap between vblanks: the buffer changes, the count does not
     t->fb_shown = 0x3F400000; for (int k = 0; k < 500; k++) clock1();

@@ -4,8 +4,8 @@
 // sampled at y + 0.5, ends rounded by round_coordinate) and voodoo_render.cpp's rasterizer per
 // span.
 //
-// Approximations (docs/HACKS.md): slopes in fixed point (MAME uses float), iterated R/G/B taken
-// as zero (the game never writes them; their registers stay 0), no Z iteration (W-buffer only).
+// Approximations (docs/HACKS.md): slopes in fixed point (MAME uses float), no Z iteration
+// (W-buffer only).
 
 // ---------------------------------------------------------------- per-pixel stages (MAME)
 
@@ -23,8 +23,8 @@ function automatic logic [23:0] rgb565_888(input logic [15:0] p);
     return {p[15:11], p[15:13], p[10:5], p[10:9], p[4:0], p[4:2]};
 endfunction
 
-// a pixel's colour (MAME combine_color, chroma key, alpha test): the clamped iterated A and the
-// texel (ARGB); whether the pixel survives, and its A R G B
+// a pixel's colour (MAME combine_color, chroma key, alpha test): the clamped iterated colour
+// and the texel (ARGB); whether the pixel survives, and its A R G B
 typedef struct packed {
     logic        pass;
     logic [31:0] c;                // A R G B
@@ -37,13 +37,13 @@ typedef struct packed {
     logic [3:0][8:0] bfac;                             // blend factor
     logic [3:0][7:0] av;                               // the add
 } ps_t;
-function automatic ps_t pix_sel(input logic [7:0] ia, input logic [31:0] texel, input logic [31:0] col1);
+function automatic ps_t pix_sel(input logic [31:0] ic, input logic [31:0] texel, input logic [31:0] col1);
     ps_t o;
     logic [7:0]  oc [4], lc [4], tx [4], c1 [4], c0 [4], bf [4], av [4], it [4];
     logic signed [9:0] bc [4];
     logic [8:0]  bfac [4];
     o.pass = 1'b1;
-    it = '{ia, 8'h00, 8'h00, 8'h00};                    // iterated RGB is 0 (header)
+    it = '{ic[31:24], ic[23:16], ic[15:8], ic[7:0]};
     tx = '{texel[31:24], texel[23:16], texel[15:8], texel[7:0]};
     c1 = '{col1[31:24], col1[23:16], col1[15:8], col1[7:0]};
     c0 = '{color0[31:24], color0[23:16], color0[15:8], color0[7:0]};
@@ -132,17 +132,16 @@ function automatic logic [15:0] depth_bias(input logic [15:0] wf);
     return (dv < 0) ? 16'h0000 : (dv > 18'sd65535) ? 16'hFFFF : dv[15:0];
 endfunction
 
-// apply_fogging with fogMode 1, the table's fog and nothing else: f is the blend factor + 1. MAME
-// clamps the product to 0-255, so the fog lightens what is darker than its colour and leaves the
-// rest (docs/MAME_KLUDGES.md)
+// apply_fogging with fogMode 1, the table's fog and nothing else: f is the blend factor + 1. The
+// product keeps its sign, as in MAME from 1134d630acb (docs/MAME_KLUDGES.md)
 function automatic logic [31:0] fog_mix(input logic [31:0] c, input logic [8:0] f);
     fog_mix[31:24] = c[31:24];
     for (int k = 0; k < 3; k++) begin
-        logic [8:0]  d;
-        logic [16:0] p;
-        d = {1'b0, fogColor[8*k +: 8]} - {1'b0, c[8*k +: 8]};
-        p = 17'(d[7:0]) * 17'(f);
-        fog_mix[8*k +: 8] = d[8] ? c[8*k +: 8] : sat8(18'({10'b0, c[8*k +: 8]}) + 18'(p[16:8]));
+        logic signed [8:0]  d;                         // towards the fog colour, up or down
+        logic signed [18:0] p;
+        d = $signed({1'b0, fogColor[8*k +: 8]}) - $signed({1'b0, c[8*k +: 8]});
+        p = d * $signed({1'b0, f});
+        fog_mix[8*k +: 8] = sat8(18'(p >>> 8) + $signed({10'b0, c[8*k +: 8]}));
     end
 endfunction
 
@@ -243,6 +242,7 @@ logic signed [31:0] r_a;
 logic signed [63:0] r_w, r_s, r_t;
 logic [1:0]  pk;
 logic signed [31:0] sp_a;
+logic [23:0] r_c [3], sp_c [3];                        // R, G, B
 logic signed [63:0] sp_w, sp_s, sp_t;
 
 wire signed [11:0] axi = 12'(vAx >>> 4), ayi = 12'(vAy >>> 4);
@@ -290,20 +290,43 @@ wire         lc_en = wk_en && !c_split;
 logic signed [11:0] mop_a, ma_q;
 logic signed [63:0] mb_q [4];
 logic signed [63:0] mprod_q [4];
+// R, G, B's, 28 bits for the adjustment; the operand's top bit apart, so that a product is one DSP
+logic signed [26:0] mbc_q [3];
+logic        mbh_q [3], mprodh_q [3];
+logic [27:0] mprodl_q [3], mprodc_q [3];
 logic        mr1, mr_q;                                // the first row's products (T_ROW0)
+// The same multipliers make the sub-pixel adjustment while the slopes are divided, when no part is
+// in the pipeline either: sub_dy * dpdY, then sub_dx * dpdX
+wire         m_dy = ts == T_ROW0 || (ts == T_DIV && !div_n[0]);
+logic        aj1, aj2, aj3;
 always_ff @(posedge clk) begin
     if (wk_en) begin
         ma_q <= mop_a;
-        mb_q[0] <= (ts == T_ROW0) ? 64'(dAdY) : 64'(dAdX);
-        mb_q[1] <= (ts == T_ROW0) ? dWdY : dWdX;
-        mb_q[2] <= (ts == T_ROW0) ? dSdY : dSdX;
-        mb_q[3] <= (ts == T_ROW0) ? dTdY : dTdX;
+        mb_q[0] <= m_dy ? 64'(dAdY) : 64'(dAdX);
+        mb_q[1] <= m_dy ? dWdY : dWdX;
+        mb_q[2] <= m_dy ? dSdY : dSdX;
+        mb_q[3] <= m_dy ? dTdY : dTdX;
         for (int k = 0; k < 4; k++) mprod_q[k] <= 64'(ma_q * mb_q[k]);
+        for (int k = 0; k < 3; k++) begin
+            mbc_q[k] <= m_dy ? dCdY[k][26:0] : dCdX[k][26:0];
+            mbh_q[k] <= m_dy ? dCdY[k][27] ^ dCdY[k][26] : dCdX[k][27] ^ dCdX[k][26];
+            mprodl_q[k] <= 28'(ma_q * mbc_q[k]);
+            mprodh_q[k] <= ma_q[0] & mbh_q[k];
+        end
     end
     mr1 <= ts == T_ROW0 && pk == 2'd0;                 // no part is in the pipeline then: wk_en is high
     mr_q <= mr1;
+    aj1 <= ts == T_DIV && div_n == 6'd6; aj2 <= aj1; aj3 <= aj2; adj_add <= aj3;
+    if (aj2 || aj3) begin
+        adj_a <= (aj2 ? 32'sd0 : adj_a) + 32'(mprod_q[0]);
+        adj_w <= (aj2 ? 64'sd0 : adj_w) + mprod_q[1];
+        adj_s <= (aj2 ? 64'sd0 : adj_s) + mprod_q[2];
+        adj_t <= (aj2 ? 64'sd0 : adj_t) + mprod_q[3];
+        for (int k = 0; k < 3; k++) adj_c[k] <= (aj2 ? 28'h0 : adj_c[k]) + mprodc_q[k];
+    end
 end
-assign mop_a = (ts == T_ROW0) ? y_cur - ayi : $signed({2'b0, sx0}) - axi;
+always_comb for (int k = 0; k < 3; k++) mprodc_q[k] = {mprodl_q[k][27] ^ mprodh_q[k], mprodl_q[k][26:0]};
+assign mop_a = (ts == T_DIV) ? 12'(div_n[0] ? sub_dx : sub_dy) : (ts == T_ROW0) ? y_cur - ayi : $signed({2'b0, sx0}) - axi;
 
 // span descriptor handed to the reader
 logic        sd_v;
@@ -311,6 +334,7 @@ logic [9:0]  sd_x0, sd_x1;
 logic [20:0] sd_crow, sd_zrow;
 logic [9:0]  sd_scry;
 logic signed [31:0] sd_a;
+logic [23:0] sd_c [3];
 logic signed [63:0] sd_w, sd_s, sd_t;
 logic        sd_take;                                  // the reader takes it this clock
 logic        sd_bk;
@@ -320,6 +344,7 @@ wire         w_bk = tr_new ? !tr_bk : tr_bk;           // wk3's bank
 wire         emit_now = wk3.v && (!sd_v || sd_take) && !(tr_new && bk_used[w_bk]);
 assign       wk_en = !wk3.v || emit_now;
 logic signed [31:0] tr_dadx [2];
+logic [23:0] tr_dcdx [2][3];
 logic signed [63:0] tr_dwdx [2], tr_dsdx [2], tr_dtdx [2];
 logic [31:0] tr_col1 [2];
 
@@ -332,6 +357,7 @@ always_ff @(posedge clk) begin
     if (mr_q) begin
         r_a <= startA + 32'(mprod_q[0]); r_w <= startW + mprod_q[1];
         r_s <= startS + mprod_q[2]; r_t <= startT + mprod_q[3];
+        for (int k = 0; k < 3; k++) r_c[k] <= startC[k] + mprodc_q[k][23:0];
     end
     if (wk_en) begin
         wk1.v <= c_v && !c_empty; wk1.skip <= c_v && c_empty; wk1.last <= !c_split;
@@ -340,8 +366,10 @@ always_ff @(posedge clk) begin
         wk3 <= wk2;
         sp_a <= r_a + 32'(mprod_q[0]); sp_w <= r_w + mprod_q[1];
         sp_s <= r_s + mprod_q[2]; sp_t <= r_t + mprod_q[3];
+        for (int k = 0; k < 3; k++) sp_c[k] <= r_c[k] + mprodc_q[k][23:0];
         if (wk2.skip || (wk2.v && wk2.last)) begin
             r_a <= r_a + dAdY; r_w <= r_w + dWdY; r_s <= r_s + dSdY; r_t <= r_t + dTdY;
+            for (int k = 0; k < 3; k++) r_c[k] <= r_c[k] + dCdY[k][23:0];
         end
         if (c_split) begin sx0 <= c_xb; cx0 <= $signed({2'b0, c_xb}); end
     end
@@ -352,6 +380,7 @@ always_ff @(posedge clk) begin
         if (tr_new) begin
             tr_dadx[w_bk] <= dAdX; tr_dwdx[w_bk] <= dWdX; tr_dsdx[w_bk] <= dSdX; tr_dtdx[w_bk] <= dTdX;
             tr_col1[w_bk] <= color1;
+            for (int k = 0; k < 3; k++) tr_dcdx[w_bk][k] <= dCdX[k][23:0];
         end
         tr_new <= 1'b0; tr_bk <= w_bk; sd_bk <= w_bk;
         sd_v <= 1'b1;
@@ -359,6 +388,7 @@ always_ff @(posedge clk) begin
         sd_crow <= rgboffs[fbzMode[15:14] == 2'd0 ? frontbuf : backbuf] + rb;
         sd_zrow <= auxoffs + rb;
         sd_a <= sp_a <<< 8; sd_w <= sp_w; sd_s <= sp_s; sd_t <= sp_t;
+        for (int k = 0; k < 3; k++) sd_c[k] <= sp_c[k];
     end
     // the row's ends clipped (T_LINE's row, below)
     if (lc_en) begin
@@ -518,15 +548,15 @@ generate for (gs = 0; gs < 4; gs++) begin : g_set
         .b_addr(lbz_addr[gs]), .b_rdata(lzb_q[gs]));
 end endgenerate
 
-// A set's span parameters in block RAM: {row, A, W, S, T} for the pipeline and the colour and depth
+// A set's span parameters in block RAM: {R, G, B, row, A, W, S, T} for the pipeline and the colour and depth
 // row addresses for the writer, each read at the index its stage will have next clock (px_nx,
 // wl_nx), so that the data is the current set's; the reader keeps its span's rows in registers
-localparam int PW = 240;                               // 10 + 32 + 3 * 64, to whole bytes
+localparam int PW = 312;                               // 3 * 24 + 10 + 32 + 3 * 64, to whole bytes
 logic [PW-1:0] par_q;
 logic [47:0] wrow_q;
 logic [SB-1:0] px_nx, wl_nx;
 hornet_sdpram #(.AW(SB), .DW(PW)) u_par (.clk, .a_addr(rd_set), .a_be({(PW / 8){sd_take}}),
-    .a_wdata(PW'({sd_scry, sd_a, sd_w, sd_s, sd_t})), .b_addr(px_nx), .b_rdata(par_q));
+    .a_wdata(PW'({sd_c[0], sd_c[1], sd_c[2], sd_scry, sd_a, sd_w, sd_s, sd_t})), .b_addr(px_nx), .b_rdata(par_q));
 hornet_sdpram #(.AW(SB), .DW(48)) u_wrow (.clk, .a_addr(rd_set), .a_be({6{sd_take}}),
     .a_wdata(48'({sd_crow, sd_zrow})), .b_addr(wl_nx), .b_rdata(wrow_q));
 wire [20:0] wr_crw = wrow_q[41:21], wr_zrw = wrow_q[20:0];
@@ -657,7 +687,7 @@ assign io_memFbColorRead_writeData = 32'h0;
 
 // ---------------------------------------------------------------- pixel pipeline
 //
-//   q1  the pixel from the iterators, A clamped        q2  |W|, |S|, |T|, signs; W << 16's leading zeros
+//   q1  the pixel from the iterators, clamped        q2  |W|, |S|, |T|, signs; W << 16's leading zeros
 //   q3  |W|'s leading zeros; wfloat                     q4  mantissa m; its seed from the ROM
 //   q5  m * seed                                        q6  the Newton correction
 //   q7  the reciprocal y (2^62 / m >> 7, 24 bits)       q8  |S| y, |T| y
@@ -683,6 +713,7 @@ logic [SB-1:0] p0_set;
 logic        p0_bk;
 logic [9:0]  p0_x, p0_sy;
 logic signed [31:0] p0_a;
+logic [23:0] p0_c [3];
 logic signed [63:0] p0_w, p0_s, p0_t;
 logic        px_start, px_finish;
 logic [SB-1:0] px_fin_set;
@@ -697,6 +728,7 @@ typedef struct packed {
     logic [15:0] wf;                                   // wfloat, from q3
 } pm_t;
 pm_t m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m15b, m16, m17, m18;
+logic [23:0] irgb [1:15];                              // iterated R G B, clamped, beside m1-m15
 
 // px_set is the next span's set from the clock a span starts, so that its parameters are read while
 // the span runs and it starts in the span's last clock
@@ -710,11 +742,12 @@ always_ff @(posedge clk) begin
         if (px_start) begin
             px_run <= 1'b1; p0_set <= px_set; p0_bk <= s_bk[px_set]; px_set <= px_set + 1'd1;
             p0_x <= s_x0[px_set];
-            {p0_sy, p0_a, p0_w, p0_s, p0_t} <= par_q[233:0];
+            {p0_c[0], p0_c[1], p0_c[2], p0_sy, p0_a, p0_w, p0_s, p0_t} <= par_q[305:0];
         end else if (px_run) begin
             p0_x <= p0_x + 10'd1;
             p0_a <= p0_a + (tr_dadx[p0_bk] <<< 8); p0_w <= p0_w + tr_dwdx[p0_bk];
             p0_s <= p0_s + tr_dsdx[p0_bk]; p0_t <= p0_t + tr_dtdx[p0_bk];
+            for (int k = 0; k < 3; k++) p0_c[k] <= p0_c[k] + tr_dcdx[p0_bk][k];
             if (px_last) px_run <= 1'b0;
         end
     end
@@ -780,6 +813,8 @@ always_ff @(posedge clk) if (!stall) begin
     m1.set <= p0_set; m1.bk <= p0_bk; m1.x <= p0_x; m1.sy <= p0_sy;
     m1.o <= EB'(p0_x[9:2] - s_x0[p0_set][9:2]);
     m1.ia <= pclamp8(12'(p0_a >>> 20)); m1.wf <= 16'h0;
+    irgb[1] <= {pclamp8(p0_c[0][23:12]), pclamp8(p0_c[1][23:12]), pclamp8(p0_c[2][23:12])};
+    for (int k = 2; k <= 11; k++) irgb[k] <= irgb[k-1];
     w1 <= p0_w; s1 <= p0_s; t1 <= p0_t;
     // q2
     m2 <= m1; w2 <= w1;
@@ -1126,6 +1161,42 @@ end
 // ---------------------------------------------------------------- q12 onwards and the result
 
 logic [31:0] tx13 [4];
+// the P8 textures' palette, 256 RGB entries, a copy a tap. Loaded through nccTable0's I and Q
+// registers with data bit 31 set (MAME ncc_w), a clock after the command, once the pixels before
+// it are drawn (ex_now)
+logic [23:0] pal0 [256], pal1 [256], pal2 [256], pal3 [256];
+logic [23:0] pal_q [4];                                // at q13, beside tx13
+logic [7:0]  pal_ra [4];
+logic        pal_we;
+logic [7:0]  pal_wa;
+logic [23:0] pal_wd;
+wire         p8 = textureMode[11:8] == 4'd5;
+logic [31:0] tap12 [4];                                // the taps' texture words and texels
+logic [15:0] txl12 [4];
+always_comb
+    for (int k = 0; k < 4; k++) begin
+        logic [7:0] s, t;
+        s = tap_s(tc12, k); t = tap_t(tc12, k);
+        tap12[k] = tb_q[{t[0], s[0]}];
+        txl12[k] = s[1] ? tap12[k][31:16] : tap12[k][15:0];
+        pal_ra[k] = txl12[k][7:0];
+    end
+always_ff @(posedge clk) begin
+    logic [7:0] r;
+    r = reg_of(c_addr);
+    pal_we <= ex_now && c_addr < 22'h100000 && r >= 8'hCD && r < 8'hD5 && c_data[31] && (c_addr[11:8] == 4'h0 || c_addr[9]);
+    pal_wa <= {c_data[30:24], ~r[0]}; pal_wd <= c_data[23:0];
+    if (pal_we) begin pal0[pal_wa] <= pal_wd; pal1[pal_wa] <= pal_wd; pal2[pal_wa] <= pal_wd; pal3[pal_wa] <= pal_wd; end
+    pal_q[0] <= pal0[pal_ra[0]]; pal_q[1] <= pal1[pal_ra[1]];
+    pal_q[2] <= pal2[pal_ra[2]]; pal_q[3] <= pal3[pal_ra[3]];
+end
+`ifndef SYNTHESIS
+always_ff @(posedge clk)
+    if (tri_go && fbzColorPath[27] && (16'hC2C2 >> textureMode[11:8]) & 16'h1)
+        $error("vraster: texture format %0d, not built", textureMode[11:8]);
+`endif
+logic [31:0] tc13x [4];                                // the taps' colours
+always_comb for (int k = 0; k < 4; k++) tc13x[k] = {tx13[k][31:24], p8 ? pal_q[k] : tx13[k][23:0]};
 logic [31:0] tx14;
 logic [51:0] h0_14, h1_14;
 logic [31:0] tex15;
@@ -1169,28 +1240,25 @@ end
 
 always_ff @(posedge clk) begin
     // q12
-    if (!stall) begin m12 <= m11; tc12 <= tc11; end
+    if (!stall) begin m12 <= m11; tc12 <= tc11; irgb[12] <= irgb[11]; end
     else m12.v <= 1'b0;
     // q13
     m13 <= m12; tc13 <= tc12;
+    for (int k = 13; k <= 15; k++) irgb[k] <= irgb[k-1];
     m13.wf <= depth_bias(m12.wf);
-    for (int k = 0; k < 4; k++) begin
-        logic [7:0] s, t;
-        s = tap_s(tc12, k); t = tap_t(tc12, k);
-        tx13[k] <= texel_argb(textureMode[11:8], s[1] ? tb_q[{t[0], s[0]}][31:16] : tb_q[{t[0], s[0]}][15:0]);
-    end
+    for (int k = 0; k < 4; k++) tx13[k] <= texel_argb(textureMode[11:8], txl12[k]);
     // q14
     m14 <= m13; tc14 <= tc13;
-    tx14 <= tx13[0];
-    h0_14 <= bil_h(tx13[0], tx13[1], tc13.sf);
-    h1_14 <= bil_h(tx13[2], tx13[3], tc13.sf);
+    tx14 <= tc13x[0];
+    h0_14 <= bil_h(tc13x[0], tc13x[1], tc13.sf);
+    h1_14 <= bil_h(tc13x[2], tc13x[3], tc13.sf);
     // q15
     m15 <= m14;
     tex15 <= fbzColorPath[27] ? tex_combine(tc14.bil ? bil_v(h0_14, h1_14, tc14.tf) : tx14) : 32'h0;
     fe15 <= m14.wf[10] ? fg_q[31:16] : fg_q[15:0];
     // q15b
     m15b <= m15;
-    ps15b <= pix_sel(m15.ia, tex15, tr_col1[m15.bk]);
+    ps15b <= pix_sel({m15.ia, irgb[15]}, tex15, tr_col1[m15.bk]);
     fp15b <= fe15[7:0] * m15.wf[9:2]; fb15b <= fe15[15:8];
     // q16
     m16 <= m15b;

@@ -1,7 +1,7 @@
 # The Hornet variant
 
 A core that takes the place of the graphics side of Konami's Hornet board, for a port of its games that runs on the
-MiSTer's ARM: Gradius IV, with NBA Play By Play and Teraburst on trial. The program there does what the board's
+MiSTer's ARM: Gradius IV, with NBA Play By Play, Teraburst and Thrill Drive on trial. The program there does what the board's
 PowerPC 403 and its sound board did. The FPGA has the rest:
 
 | Block | What | Folder |
@@ -31,9 +31,10 @@ There is no ROM data here, and the core does nothing without the ARM program, wh
 fitter's seed 5; the project has 1. Unlike Pinedra GPU, this core is built on MiSTer's own framework. `build.sh`
 fetches it, unmodified, from `Template_MiSTer` at a fixed commit.
 
-The device is about 91 % full, and timing depends on the seed. `build.sh` does not check it: read
-`output_files/KonamiHornet.sta.summary`. Of the present source seeds 2 and 4 have been tried, and
-neither meets the HDMI clock: seed 2 misses it by 0.042 ns and meets the others.
+The device is about 92 % full, and timing depends on the seed. `build.sh` does not check it: read
+`output_files/KonamiHornet.sta.summary`. The present source has no finished fit yet. Of the source just before the
+overlay panel (0x8010) seeds 1 and 2 have been tried, and neither meets the HDMI clock: seed 2 misses it by 0.036 ns,
+seed 1 by 0.075 ns, and both meet the others.
 
 ## Benches
 

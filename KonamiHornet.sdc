@@ -16,9 +16,10 @@ if {$::TimeQuestInfo(nameofexecutable) eq "quartus_fit"} {
     # o_divstart: -0.121 and -0.147 ns at `1193209`
     set_max_delay -from [get_registers {ascal:ascal|o_hcpt[*]*}] -to [get_registers {ascal:ascal|o_vcpt*}] 6.0
     set_max_delay -from [get_registers {ascal:ascal|o_vcpt_pre2[*]*}] -to [get_registers {ascal:ascal|o_divstart*}] 6.0
-    # The write ports of the MLAB memories on clk_sys: a hold miss of 0.054 ns at `93d2316`, a register
-    # beside its memory. A minimum delay gets no credit for the shared clock path, so -0.13 is 0.15 ns of margin
-    set_min_delay -from [get_clocks {*pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] -to [get_registers {*sharc2_lutram:*lutrama*}] -0.13
+    # The write ports of the MLAB memories on clk_sys: hold misses of 0.024 and 0.090 ns at
+    # `7783d08` with -0.13 here, a register beside its memory. A minimum delay gets no credit for the shared
+    # clock path (about 0.28 ns), so that a negative one is still margin
+    set_min_delay -from [get_clocks {*pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] -to [get_registers {*sharc2_lutram:*lutrama*}] -0.03
 }
 
 # The scaler's line counter changes only on the clock its pixel counter wraps, once a line
