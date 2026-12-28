@@ -124,24 +124,40 @@ typedef struct packed {
     logic [15:0] depth;
 } pb_t;
 
-// the pixel out before the dither (compute_depthval, depth_test, alpha_blend): the colour from
-// pix_comb, wfloat, the destination colour and depth
+// compute_depthval's bias, which the fog's depth has too
+function automatic logic [15:0] depth_bias(input logic [15:0] wf);
+    logic signed [17:0] dv;
+    dv = $signed({2'b0, wf}) + 18'(signed'(zaColor[15:0]));
+    if (!fbzMode[16]) return wf;
+    return (dv < 0) ? 16'h0000 : (dv > 18'sd65535) ? 16'hFFFF : dv[15:0];
+endfunction
+
+// apply_fogging with fogMode 1, the table's fog and nothing else: f is the blend factor + 1. MAME
+// clamps the product to 0-255, so the fog lightens what is darker than its colour and leaves the
+// rest (docs/MAME_KLUDGES.md)
+function automatic logic [31:0] fog_mix(input logic [31:0] c, input logic [8:0] f);
+    fog_mix[31:24] = c[31:24];
+    for (int k = 0; k < 3; k++) begin
+        logic [8:0]  d;
+        logic [16:0] p;
+        d = {1'b0, fogColor[8*k +: 8]} - {1'b0, c[8*k +: 8]};
+        p = 17'(d[7:0]) * 17'(f);
+        fog_mix[8*k +: 8] = d[8] ? c[8*k +: 8] : sat8(18'({10'b0, c[8*k +: 8]}) + 18'(p[16:8]));
+    end
+endfunction
+
+// the pixel out before the dither (depth_test, alpha_blend): the colour from pix_comb and the fog,
+// the depth, the destination colour and depth
 function automatic pb_t pix_blend(input pc_t pc, input logic [15:0] wf, input logic [15:0] dpix,
                                   input logic [15:0] dz);
     pb_t o;
-    logic signed [17:0] dv;
     logic [7:0] fc [4];
     o = '0;
-    dv = {2'b0, wf};
-    if (fbzMode[16]) begin
-        dv = dv + 18'(signed'(zaColor[15:0]));
-        dv = (dv < 0) ? 18'sd0 : (dv > 18'sd65535) ? 18'sd65535 : dv;
-    end
     if (!pc.pass) return o;
     if (fbzMode[4]) begin
         logic [15:0] s;
         logic pass;
-        s = fbzMode[20] ? zaColor[15:0] : dv[15:0];
+        s = fbzMode[20] ? zaColor[15:0] : wf;
         case (fbzMode[7:5])
         3'd0: pass = 1'b0;
         3'd1: pass = s < dz;
@@ -190,7 +206,7 @@ function automatic pb_t pix_blend(input pc_t pc, input logic [15:0] wf, input lo
     end
     o.ok = 1'b1;
     o.r = fc[1]; o.g = fc[2]; o.b = fc[3];
-    o.depth = dv[15:0];
+    o.depth = wf;
     return o;
 endfunction
 
@@ -262,7 +278,7 @@ typedef struct packed {
     logic [9:0]  x0, x1, sy;
 } wk_t;
 wk_t         wk1, wk2, wk3;
-logic        l_v, l_neg, c_v;                          // l_neg: the row is above the screen
+logic        l_v, l_skip, c_v;                         // l_skip: the row is above the screen or outside the clip
 logic        wk_en;
 logic        wk_any /*verilator public_flat_rd*/;     // a row or a part is in the pipeline
 assign       wk_any = l_v || c_v || wk1.v || wk1.skip || wk2.v || wk2.skip || wk3.v;
@@ -357,9 +373,9 @@ always_ff @(posedge clk) begin
         if (b > 12'sd512) b = 12'sd512;
         // the empty test is the next clock's
         cx0 <= a; cx1 <= b;
-        row_skip <= (fbzMode[0] && (sy_l < clip_t || sy_l >= clip_b)) || l_neg;
+        row_skip <= l_skip;
 `ifndef SYNTHESIS
-        if (l_v && !((fbzMode[0] && (sy_l < clip_t || sy_l >= clip_b)) || l_neg) && sy_l >= 10'd384 && a < b)
+        if (l_v && !l_skip && sy_l >= 10'd384 && a < b)
             $display("vraster: span at row %0d (yorg %0d, flip %0d, clip %0d %0d-%0d)", sy_l, yorg, yflip,
                      fbzMode[0], clip_t, clip_b);
 `endif
@@ -446,7 +462,8 @@ always_ff @(posedge clk) begin
             // signed: a middle vertex above the top (t2y < 0) puts every visible row on the 2-3 edge
             eb <= edge_round(($signed({y_cur, 4'h8}) < t2y) ? x12 : x23);
             sy_l <= yflip ? 10'(yorg - 10'(y_cur)) : 10'(y_cur);
-            l_neg <= y_cur < 0;
+            // the clip's rows are counted from the y origin, as the fill's are: before the flip
+            l_skip <= y_cur < 0 || (fbzMode[0] && (y_cur < $signed({2'b0, clip_t}) || y_cur >= $signed({2'b0, clip_b})));
             l_v <= 1'b1;
             y_cur <= y_cur + 12'sd1;
             x13 <= x13 + 44'(slope13); x12 <= x12 + 44'(slope12); x23 <= x23 + 44'(slope23);
@@ -679,7 +696,7 @@ typedef struct packed {
     logic [7:0]  ia;                                   // iterated A, clamped
     logic [15:0] wf;                                   // wfloat, from q3
 } pm_t;
-pm_t m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18;
+pm_t m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m15b, m16, m17, m18;
 
 // px_set is the next span's set from the clock a span starts, so that its parameters are read while
 // the span runs and it starts in the span's last clock
@@ -1112,8 +1129,27 @@ logic [31:0] tx13 [4];
 logic [31:0] tx14;
 logic [51:0] h0_14, h1_14;
 logic [31:0] tex15;
-ps_t         ps16;
-pc_t         pc17;
+ps_t         ps15b;
+pc_t         pc16, pc17;
+logic [31:0] fg_q;                                     // two entries of the fog table, at q14
+logic [15:0] fe15, fp15b;                              // {blend, delta}; delta by the depth in the entry
+logic [7:0]  fb15b;
+logic [8:0]  ff16;                                     // the fog's factor + 1
+// the fog table (fogTable, 64 entries of {blend, delta}, two a register), written a clock after its command
+logic        fog_we;
+logic [4:0]  fog_wa;
+logic [31:0] fog_wd;
+always_ff @(posedge clk) begin
+    logic [7:0] r;
+    r = reg_of(c_addr);
+    fog_we <= ex_now && c_addr < 22'h100000 && r >= 8'h58 && r < 8'h78 && (c_addr[11:8] == 4'h0 || c_addr[8]);
+    fog_wa <= 5'(r - 8'h58); fog_wd <= c_data;
+end
+sharc2_lutram #(.AW(5), .DW(32)) u_fog (.clk, .we(fog_we), .wa(fog_wa), .wd(fog_wd), .ra(m14.wf[15:11]), .rd(fg_q));
+`ifndef SYNTHESIS
+always_ff @(posedge clk)
+    if (tri_go && fogMode[0] && fogMode[7:1] != 7'h0) $error("vraster: fogMode %08X, not built", fogMode);
+`endif
 pb_t         pb18;
 logic [15:0] dpix17, dz17;
 
@@ -1137,6 +1173,7 @@ always_ff @(posedge clk) begin
     else m12.v <= 1'b0;
     // q13
     m13 <= m12; tc13 <= tc12;
+    m13.wf <= depth_bias(m12.wf);
     for (int k = 0; k < 4; k++) begin
         logic [7:0] s, t;
         s = tap_s(tc12, k); t = tap_t(tc12, k);
@@ -1150,12 +1187,19 @@ always_ff @(posedge clk) begin
     // q15
     m15 <= m14;
     tex15 <= fbzColorPath[27] ? tex_combine(tc14.bil ? bil_v(h0_14, h1_14, tc14.tf) : tx14) : 32'h0;
+    fe15 <= m14.wf[10] ? fg_q[31:16] : fg_q[15:0];
+    // q15b
+    m15b <= m15;
+    ps15b <= pix_sel(m15.ia, tex15, tr_col1[m15.bk]);
+    fp15b <= fe15[7:0] * m15.wf[9:2]; fb15b <= fe15[15:8];
     // q16
-    m16 <= m15;
-    ps16 <= pix_sel(m15.ia, tex15, tr_col1[m15.bk]);
+    m16 <= m15b;
+    pc16 <= pix_comb(ps15b);
+    ff16 <= 9'(fb15b) + 9'(fp15b[15:10]) + 9'd1;
     // q17
     m17 <= m16;
-    pc17 <= pix_comb(ps16);
+    pc17 <= pc16;
+    if (fogMode[0]) pc17.c <= fog_mix(pc16.c, ff16);
     // q18
     m18 <= m17;
     pb18 <= pix_blend(pc17, m17.wf, dpix17, dz17);
@@ -1308,4 +1352,4 @@ end
 assign spans_idle = sets_free && !rq_any &&
                     !px_run &&
                     !m1.v && !m2.v && !m3.v && !m4.v && !m5.v && !m6.v && !m7.v && !m8.v && !m9.v &&
-                    !m10.v && !m11.v && !m12.v && !m13.v && !m14.v && !m15.v && !m16.v && !m17.v && !m18.v;
+                    !m10.v && !m11.v && !m12.v && !m13.v && !m14.v && !m15.v && !m15b.v && !m16.v && !m17.v && !m18.v;

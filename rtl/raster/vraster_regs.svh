@@ -51,6 +51,7 @@ endfunction
 logic [31:0] fbiInit0, fbiInit1, fbiInit2, fbiInit3, fbiInit4;
 logic [31:0] fbzColorPath, fogMode, alphaMode, fbzMode, clipLR, clipTB;
 logic [31:0] color0, color1, zaColor, chromaKey;
+logic [23:0] fogColor;
 logic [31:0] textureMode, tLOD, texBaseAddr;
 logic signed [15:0] vAx, vAy, vBx, vBy, vCx, vCy;            // 12.4
 logic signed [31:0] startA, dAdX, dAdY;                       // 12.12
@@ -96,6 +97,7 @@ task automatic reg_write(input logic [7:0] r, input logic [3:0] c, input logic [
     8'h44: fbzMode <= d;
     8'h46: clipLR <= d;
     8'h47: clipTB <= d;
+    8'h4b: fogColor <= d[23:0];
     8'h4c: zaColor <= d;
     8'h4d: chromaKey <= d;
     8'h51: color0 <= d;

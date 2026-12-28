@@ -180,20 +180,25 @@ wire        bl_late = bl_d == 12'd0 || bl_d + 12'd16 > vtotal;
 wire        bl_vis = bl >= v_yoffs && bl < v_yoffs + v_height;
 wire        vpos_vis = vpos >= v_yoffs && vpos < v_yoffs + v_height;
 
-// K037122 frame parameters (k037122.cpp tile_draw)
-wire        map128 = k_ctl[16];
+// K037122 frame parameters (k037122.cpp tile_draw), taken once a frame, four lines before the first
+// visible one: MAME draws a frame with one set, and the host writes them some time after vblank
+logic        fp_have;                   // this frame's are taken
+logic [31:0] fp_incy, fp_incx;
+logic        fp_map128, fp_ctl2_2;
+wire         fp_take = run && !fp_have && bl == 10'd0 && {1'b0, vpos} + 11'd4 >= {1'b0, v_yoffs} && vpos < v_yoffs + v_height;
+wire        map128 = fp_map128;
 wire signed [15:0] scrollx = k_scroll[31:16];
 wire signed [15:0] scrolly_raw = k_scroll[15:0];
-wire signed [15:0] scrolly = k_ctl2[16] ? scrolly_raw : scrolly_raw - (map128 ? 16'sh2000 : 16'sh1000);
+wire signed [15:0] scrolly = k_ctl2[16] ? scrolly_raw : scrolly_raw - (k_ctl[16] ? 16'sh2000 : 16'sh1000);
 wire [31:0] startx = {{4{scrollx[15]}}, scrollx, 12'h0};
 wire [31:0] starty = {{4{scrolly[15]}}, scrolly, 12'h0};
-wire [31:0] incxx = {{12{k_incx[31]}}, k_incx[31:16], 4'h0};
-wire [31:0] incxy = {{12{k_incx[15]}}, k_incx[15:0], 4'h0};
+wire [31:0] incxx = {{12{fp_incx[31]}}, fp_incx[31:16], 4'h0};
+wire [31:0] incxy = {{12{fp_incx[15]}}, fp_incx[15:0], 4'h0};
 // the 128x128 map takes incyx unshifted (k037122.cpp:170), MAME_KLUDGES.md
-wire [31:0] incyx = map128 ? {{16{k_incy[31]}}, k_incy[31:16]} : {{12{k_incy[31]}}, k_incy[31:16], 4'h0};
-wire [31:0] incyy = {{12{k_incy[15]}}, k_incy[15:0], 4'h0};
-wire [14:0] tile_base = k_ctl2[2] ? 15'h0000 : 15'h2000;   // words
-wire [14:0] pal_base  = k_ctl2[2] ? 15'h6000 : 15'h0000;
+wire [31:0] incyx = map128 ? {{16{fp_incy[31]}}, fp_incy[31:16]} : {{12{fp_incy[31]}}, fp_incy[31:16], 4'h0};
+wire [31:0] incyy = {{12{fp_incy[15]}}, fp_incy[15:0], 4'h0};
+wire [14:0] tile_base = fp_ctl2_2 ? 15'h0000 : 15'h2000;   // words
+wire [14:0] pal_base  = fp_ctl2_2 ? 15'h6000 : 15'h0000;
 
 // position of raster pixel (xoffs, line): start + xoffs * inc(x) + line * inc(y). The x term
 // is added xoffs times at line 0 (xi_n), the line term once a line.
@@ -251,7 +256,7 @@ always_ff @(posedge clk) begin
     if (reset) begin
         vf <= VF_IDLE; kf <= KF_IDLE; overrun <= 1'b0;
         // out of range: the first step wraps to line 0 and takes its start values then
-        bl <= 10'h3FF; xi_n <= 10'd0;
+        bl <= 10'h3FF; xi_n <= 10'd0; fp_have <= 1'b0;
     end else begin
         overrun <= 1'b0;
         vb_we <= 1'b0; kb_we <= 1'b0;
@@ -303,8 +308,11 @@ always_ff @(posedge clk) begin
         KF_IDLE:
             // take line bl when it is 1-3 lines ahead of the one shown (its bank is free); a line
             // the display has reached or passed is skipped. Then step to the next line: line 0
-            // from the start values, else + inc(y).
-            if (run && xi_n == 10'd0 && (bl_ahead || bl_late)) begin
+            // from the start values, else + inc(y). The lines above the picture are stepped at once.
+            if (fp_take) begin
+                fp_have <= 1'b1; fp_incy <= k_incy; fp_incx <= k_incx; fp_map128 <= k_ctl[16]; fp_ctl2_2 <= k_ctl2[2];
+                row_cx <= startx; row_cy <= starty; xi_n <= v_xoffs;
+            end else if (run && xi_n == 10'd0 && (bl >= v_yoffs ? bl_ahead || bl_late : fp_have)) begin
                 if (bl_ahead && bl_vis) begin
                     b_line <= bl; b_bank <= bl[1:0];
                     cx <= row_cx; cy <= row_cy;
@@ -312,7 +320,7 @@ always_ff @(posedge clk) begin
                     kf <= KF_RUN;
                 end
                 if ({2'b0, bl} + 12'd1 >= vtotal) begin
-                    bl <= 10'd0; row_cx <= startx; row_cy <= starty; xi_n <= v_xoffs;
+                    bl <= 10'd0; fp_have <= 1'b0;
                 end else begin
                     bl <= bl + 10'd1; row_cx <= row_cx + incyx; row_cy <= row_cy + incyy;
                 end

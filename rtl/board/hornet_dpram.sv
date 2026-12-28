@@ -12,6 +12,7 @@ module hornet_dpram #(
     parameter int DW = 32,              // a multiple of 8
     parameter bit WORD = 0,             // whole-word writes only (a_be/b_be all or none): no byte
                                         // enables, so that the x5 block widths are open to the fitter
+    parameter int WORDS = 1 << AW,      // words built, if fewer than the address reaches
     parameter int MAXD = 0              // the block depth to slice by (altsyncram maximum_depth), 0: any
 ) (
     input  logic            clk,
@@ -26,7 +27,7 @@ module hornet_dpram #(
 );
 
 `ifndef ALTERA_RESERVED_QIS
-    logic [DW-1:0] mem [1 << AW];
+    logic [DW-1:0] mem [WORDS];
 
     always_ff @(posedge clk) begin
         for (int k = 0; k < DW / 8; k++)
@@ -44,8 +45,8 @@ module hornet_dpram #(
         .ram_block_type("M10K"),
         .intended_device_family("Cyclone V"),
         .lpm_type("altsyncram"),
-        .numwords_a(1 << AW), .widthad_a(AW), .width_a(DW),
-        .numwords_b(1 << AW), .widthad_b(AW), .width_b(DW),
+        .numwords_a(WORDS), .widthad_a(AW), .width_a(DW),
+        .numwords_b(WORDS), .widthad_b(AW), .width_b(DW),
         .width_byteena_a(WORD ? 1 : DW / 8), .width_byteena_b(WORD ? 1 : DW / 8), .byte_size(8),
         .maximum_depth(MAXD),
         .outdata_reg_a("UNREGISTERED"), .outdata_reg_b("UNREGISTERED"),
@@ -62,6 +63,68 @@ module hornet_dpram #(
         .clock0(clk), .clock1(1'b1),
         .address_a(a_addr), .data_a(a_wdata), .wren_a(|a_be), .byteena_a(WORD ? {DW/8{1'b1}} : a_be), .q_a(a_rdata),
         .address_b(b_addr), .data_b(b_wdata), .wren_b(|b_be), .byteena_b(WORD ? {DW/8{1'b1}} : b_be), .q_b(b_rdata),
+        .aclr0(1'b0), .aclr1(1'b0), .addressstall_a(1'b0), .addressstall_b(1'b0),
+        .clocken0(1'b1), .clocken1(1'b1), .clocken2(1'b1), .clocken3(1'b1),
+        .rden_a(1'b1), .rden_b(1'b1), .eccstatus()
+    );
+`endif
+
+endmodule
+
+// Whole words of any width. A 32-bit RAM as 30 bits in 2Kx5 slices and 2 in 4Kx2 takes 6.5 M10K per
+// 2K words; hornet_dpram's WORD, all in x5, takes 7.
+module hornet_wdpram #(
+    parameter int AW = 15,
+    parameter int DW = 30,
+    parameter int WORDS = 1 << AW,
+    parameter int MAXD = 0
+) (
+    input  logic          clk,
+    input  logic [AW-1:0] a_addr,
+    input  logic          a_we,
+    input  logic [DW-1:0] a_wdata,
+    output logic [DW-1:0] a_rdata,
+    input  logic [AW-1:0] b_addr,
+    input  logic          b_we,
+    input  logic [DW-1:0] b_wdata,
+    output logic [DW-1:0] b_rdata
+);
+
+`ifndef ALTERA_RESERVED_QIS
+    logic [DW-1:0] mem [WORDS];
+
+    always_ff @(posedge clk) begin
+        if (a_we) mem[a_addr] <= a_wdata;
+        a_rdata <= mem[a_addr];
+    end
+    always_ff @(posedge clk) begin
+        if (b_we) mem[b_addr] <= b_wdata;
+        b_rdata <= mem[b_addr];
+    end
+`else
+    altsyncram #(
+        .operation_mode("BIDIR_DUAL_PORT"),
+        .ram_block_type("M10K"),
+        .intended_device_family("Cyclone V"),
+        .lpm_type("altsyncram"),
+        .numwords_a(WORDS), .widthad_a(AW), .width_a(DW),
+        .numwords_b(WORDS), .widthad_b(AW), .width_b(DW),
+        .width_byteena_a(1), .width_byteena_b(1),
+        .maximum_depth(MAXD),
+        .outdata_reg_a("UNREGISTERED"), .outdata_reg_b("UNREGISTERED"),
+        .address_reg_b("CLOCK0"), .indata_reg_b("CLOCK0"), .wrcontrol_wraddress_reg_b("CLOCK0"),
+        .byteena_reg_b("CLOCK0"),
+        .clock_enable_input_a("BYPASS"), .clock_enable_output_a("BYPASS"),
+        .clock_enable_input_b("BYPASS"), .clock_enable_output_b("BYPASS"),
+        .outdata_aclr_a("NONE"), .outdata_aclr_b("NONE"),
+        .read_during_write_mode_mixed_ports("DONT_CARE"),
+        .read_during_write_mode_port_a("NEW_DATA_NO_NBE_READ"),
+        .read_during_write_mode_port_b("NEW_DATA_NO_NBE_READ"),
+        .power_up_uninitialized("FALSE")
+    ) u_ram (
+        .clock0(clk), .clock1(1'b1),
+        .address_a(a_addr), .data_a(a_wdata), .wren_a(a_we), .byteena_a(1'b1), .q_a(a_rdata),
+        .address_b(b_addr), .data_b(b_wdata), .wren_b(b_we), .byteena_b(1'b1), .q_b(b_rdata),
         .aclr0(1'b0), .aclr1(1'b0), .addressstall_a(1'b0), .addressstall_b(1'b0),
         .clocken0(1'b1), .clocken1(1'b1), .clocken2(1'b1), .clocken3(1'b1),
         .rden_a(1'b1), .rden_b(1'b1), .eccstatus()

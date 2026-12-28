@@ -256,10 +256,15 @@ logic [14:0] dma_a_c, dma_a_q, dmb_a_c, dmb_a_q;
 logic        dma_we_c, dmb_we_c;
 logic [31:0] dma_wd_c, dmb_wd_c, dm_qa, dm_qb;
 localparam int DMAW = $clog2(DM_WORDS);
-hornet_dpram #(.AW(DMAW), .DW(32), .WORD(1), .MAXD(2048)) u_dm (   // x5 slices: 112 M10K at 32K, not 128
+hornet_wdpram #(.AW(DMAW), .DW(30), .MAXD(2048), .WORDS(DM_WORDS)) u_dm (
     .clk,
-    .a_addr(dma_a_c[DMAW-1:0]), .a_be({4{dma_we_c}}), .a_wdata(dma_wd_c), .a_rdata(dm_qa),
-    .b_addr(dmb_a_c[DMAW-1:0]), .b_be({4{dmb_we_c}}), .b_wdata(dmb_wd_c), .b_rdata(dm_qb)
+    .a_addr(dma_a_c[DMAW-1:0]), .a_we(dma_we_c), .a_wdata(dma_wd_c[29:0]), .a_rdata(dm_qa[29:0]),
+    .b_addr(dmb_a_c[DMAW-1:0]), .b_we(dmb_we_c), .b_wdata(dmb_wd_c[29:0]), .b_rdata(dm_qb[29:0])
+);
+hornet_wdpram #(.AW(DMAW), .DW(2), .MAXD(4096), .WORDS(DM_WORDS)) u_dmh (
+    .clk,
+    .a_addr(dma_a_c[DMAW-1:0]), .a_we(dma_we_c), .a_wdata(dma_wd_c[31:30]), .a_rdata(dm_qa[31:30]),
+    .b_addr(dmb_a_c[DMAW-1:0]), .b_we(dmb_we_c), .b_wdata(dmb_wd_c[31:30]), .b_rdata(dm_qb[31:30])
 );
 always_ff @(posedge clk) begin dma_a_q <= dma_a_c; dmb_a_q <= dmb_a_c; end
 
@@ -281,7 +286,7 @@ always_ff @(posedge clk)
 always_ff @(posedge clk)
     if (DM_WORDS < 32768 && ce && run && !booting && !dbg_dm_we &&
         ((dma_a_c != dma_a_q || dma_we_c) && 32'(dma_a_c) >= DM_WORDS ||
-         (dmb_a_c != dmb_a_q || dmb_we_c) && 32'(dmb_a_c) >= DM_WORDS))
+         (dmb_a_c != dmb_a_q || dmb_we_c) && !(ld_rd && !e_portb_do) && 32'(dmb_a_c) >= DM_WORDS))   // an early load's wild address is not used
         $error("SHARC: data memory access at %05X, past the %0d words built", 32'h28000 + 32'(dma_a_c >= DM_WORDS ? dma_a_c : dmb_a_c), DM_WORDS);
 // synthesis translate_on
 
@@ -1909,7 +1914,9 @@ always_ff @(posedge clk) begin
         e_busy <= 1'b0; e_wait <= 1'b0; eb_req <= 1'b0; eb_post <= 1'b0;
     end else if (ce && run && !booting) begin
         if (eb_post && ext_ack) begin eb_req <= 1'b0; eb_post <= 1'b0; end
-        if (x_go && c.dma_exec) begin
+        // with the commit that counts the delay to its end: an instruction of two clocks can do that
+        // in its first, and x_go is its last
+        if (x_commit && c.dma_exec) begin
             // sharc_dma_exec (sharcdma.hxx:262-321)
             logic ch, chen, xmit, dtype;
             ch = c.dma_exec_ch;
@@ -2230,7 +2237,7 @@ endtask
 // synthesis translate_off
 // benches: +dmalog prints each DMA start and the words each channel moves a quantum (board_tb)
 always_ff @(posedge clk)
-    if ($test$plusargs("dmalog") && ce && run && !booting && x_go && c.dma_exec)
+    if ($test$plusargs("dmalog") && ce && run && !booting && x_commit && c.dma_exec)
         $display("SHARC DMA ch %0d: %s ext %08X mod %0d count %0d, int %05X mod %0d count %0d, ctl %08X", 6 + c.dma_exec_ch,
                  c.s.dma_control[c.dma_exec_ch][2] ? "to ext" : "from ext", c.s.dma_ext_index[c.dma_exec_ch],
                  $signed(c.s.dma_ext_modifier[c.dma_exec_ch]), c.s.dma_ext_count[c.dma_exec_ch],

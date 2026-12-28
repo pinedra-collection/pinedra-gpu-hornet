@@ -28,7 +28,9 @@ Census over attract (frames 0-30000) and play (0-15000, coin at 4400), 39.3 M tr
   or off, draw to the back buffer, y origin bottom.
 - Commands: triangle, fast fill, swap buffer, nop; status reads. Texture memory writes
   (uploads, 7.9 M words); no LFB writes.
-- Not used: fog (`fogMode` 0; its table and colour are written), stipple, alpha planes, NCC
+- Fog: `fogMode` 0 in gradius4 (its table and colour are written). nbapbp has 1 throughout, the
+  table's fog alone; built is that (`fog_mix`), and simulation reports any other bit with it.
+- Not used: stipple, alpha planes, NCC
   formats, palette, LOD dithering, trilinear, detail texture.
 
 ## Shape

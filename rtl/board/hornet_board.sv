@@ -207,24 +207,26 @@ logic [14:0] shp_addr;
 logic [31:0] shp_q, shp_wdata;
 logic [3:0]  shp_we;
 
-// K037122 SRAM: tilemap and palette, 32K words; port B is the video's. Built as its first three
-// quarters (8K words each): gradius4 keeps the palette at 0 and the tilemap at 0x2000-0x5FFF
-// (control bit 2 clear) and writes only zeros to the fourth, which reads as 0 here (HACKS.md)
+// K037122 SRAM: tilemap and palette, 32K words; port B is the video's. Built as three of its quarters
+// (8K words each), by ctl2 bit 2, which places the two: clear (gradius4), the palette at 0 and the
+// tilemap at 0x2000-0x5FFF; set (nbapbp), the tilemap at 0-0x3FFF and the palette at 0x6000, so
+// that the third block is the fourth quarter. Writes to the quarter left out are dropped (HACKS.md)
 logic [14:0] ks_addr, kv_addr;
 logic [31:0] kv_q, ks_wdata;
 logic [3:0]  ks_we;
 logic [31:0] kv_qb [3];
 logic [1:0]  kv_qs;                // the quarter the read is from
+wire  [1:0]  ks_q3 = k037122_reg[13][2] ? 2'd3 : 2'd2;     // the third block's quarter
 genvar gk;
 generate for (gk = 0; gk < 3; gk++) begin : g_ksram
     hornet_dpram #(.AW(13), .DW(32)) u_ksram (
         .clk,
-        .a_addr(ks_addr[12:0]), .a_be(ks_addr[14:13] == 2'(gk) ? ks_we : 4'b0), .a_wdata(ks_wdata), .a_rdata(),
+        .a_addr(ks_addr[12:0]), .a_be(ks_addr[14:13] == (gk == 2 ? ks_q3 : 2'(gk)) ? ks_we : 4'b0), .a_wdata(ks_wdata), .a_rdata(),
         .b_addr(kv_addr[12:0]), .b_be(4'b0), .b_wdata(32'h0), .b_rdata(kv_qb[gk])
     );
 end endgenerate
 always_ff @(posedge clk) kv_qs <= kv_addr[14:13];
-assign kv_q = (kv_qs == 2'd3) ? 32'h0 : kv_qb[kv_qs];
+assign kv_q = kv_qs[1] ? kv_qb[2] : kv_qb[kv_qs[0]];   // the video reads only the quarters in use
 
 // K033906 RAM: 256 words, the SHARC's; read the clock after its address (XS_ONE)
 logic [31:0] kram [256];
@@ -307,7 +309,7 @@ hornet_pulse u_sboot (.clk_a(clk), .a(ev_dsp_reset), .clk_b(clk_dsp), .b(dsp_boo
 hornet_pulse u_sirq0 (.clk_a(clk), .a(dsp_irq_assert[0]), .clk_b(clk_dsp), .b(dsp_irq[0]));
 hornet_pulse u_sirq1 (.clk_a(clk), .a(dsp_irq_assert[1]), .clk_b(clk_dsp), .b(dsp_irq[1]));
 
-sharc2_core #(.DM_WORDS(16384), .DMA_LOCK(0), .DMA_PACK(0), .SUBSET(1), .ONE_FADD(1), .SH_FAST(1)) dsp (  // docs/HACKS.md
+sharc2_core #(.DM_WORDS(28672), .DMA_LOCK(0), .DMA_PACK(1), .SUBSET(1), .ONE_FADD(1), .SH_FAST(1)) dsp (  // docs/HACKS.md
     .clk(clk_dsp), .reset(dsp_reset), .ce(dsp_ce), .boot(dsp_boot), .serial(1'b0),
     .ext_req(dx_req), .ext_we(dx_we), .ext_x(dx_x), .ext_addr(dx_addr), .ext_wdata(dx_wdata),
     .ext_ack(dx_ack), .ext_rdata(dx_rdata), .ext_post(dx_post),

@@ -44,7 +44,7 @@ Shared words, with Pinedra's meaning:
 | 0x1000 | core | Fence word |
 | 0x1008 | ARM | Owner claim |
 | 0x2000, 0x2800 | core; ARM at its start | Input ring: count, then 256 events |
-| 0x2008 | core | Vblank count [15:0], bit 16 = 0, bit 17 = 0; high word (0x200c): address of the frame buffer shown. Written at each vblank, and again with the same count when a swap takes effect |
+| 0x2008 | core | Vblank count [15:0], bit 16 = 0, bit 17 = 0; high word (0x200c): address of the frame buffer shown. Written at each vblank, and again with the same count when a line first comes from the other buffer |
 | 0x2010 | core | OSD options, `status[63:0]` |
 | 0x2018 | core | OSD pulsed lines. Bit 63 is "Quit to Pinedra Collection" |
 
@@ -157,7 +157,8 @@ up to the first new count.
 DIP switches come from an `.mra`, which Pinedra Collection does not use to start a title. They become OSD options,
 read at 0x2010:
 
-- Bits 32:25 for the game's eight switches, each 0 for the port's default. The game's byte is 0x7B with those bits inverted.
+- Bits 32:25 for the game's eight switches, each 0 for the port's default. The game's byte is its default with those bits inverted: 0x7B for
+  Gradius IV and NBA Play By Play, 0x3F for Thrill Drive, 0x7F for Teraburst.
   Bits 26 to 29 have no line in the OSD, and the ARM ignores 27, the harness: always JAMMA.
 - Monitor Type is one of them, 24 kHz as 0 and 15 kHz as 1. The game reads it at power-on, so a change needs a reset.
 - Bits 25 to 62 are a game's. Bits 24:1 are Pinedra's (7:1 the daemon's analog video options) and bit 63 is Quit.
