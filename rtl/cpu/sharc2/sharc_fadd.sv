@@ -118,48 +118,58 @@ function automatic logic [4:0] clz25(input logic [24:0] v);
     for (int i = 0; i < 25; i++) if (v[i]) clz25 = 5'(24 - i);
 endfunction
 
-logic [31:0] raw, fr;
-logic [31:0] fa, fs;
+// The result with alu_fin's (sharc_fp_pkg) ends: infinity (or the largest finite, truncating) and
+// zero for a denormal. Which it is comes from the operands of the last step, not from the result:
+// the near path's from v_n against the marker, beside the shift.
+logic [31:0] fr, fa, fs;
+logic        o_inf, o_den, o_us, o_sgn;                // infinite; zero or denormal; ... not zero; sign
+logic [30:0] o_v;                                      // the result otherwise
 
 always_comb begin
-    raw = '0;
-    if (v_inf) raw = v_infr;
-    else if (v_near) begin
-        logic [4:0]  lz;
-        logic [24:0] t;
-        lz = clz25(v_n | v_mark);
-        t = v_n << lz;
-        if (v_n == 0)   raw = 32'h0;
-        else if (t[24]) raw = {v_sgn, v_e - {3'h0, lz}, t[23:1]};
-        else            raw = {v_sgn, 8'h00, t[23:1]};
-    end else begin
-        logic [26:0] s;
-        logic [8:0]  e;
-        logic [24:0] m;
-        logic        up;
-        e = {1'b0, v_e};
-        if (v_s[27])       begin s = {v_s[27:2], v_s[1] | v_s[0]}; e = e + 9'd1; end
-        else if (!v_s[26]) begin s = {v_s[25:0], 1'b0}; e = e - 9'd1; end
-        else                     s = v_s[26:0];
-        up = s[2] && (s[1] || s[0] || s[3]);
-        m = {1'b0, s[26:3]} + {24'h0, up};
-        if (m[24]) begin m = m >> 1; e = e + 9'd1; end
-        if (e >= 9'd255)  raw = {v_sgn, INF[30:0]};
-        else if (!m[23])  raw = {v_sgn, 8'h00, m[22:0]};
-        else              raw = {v_sgn, e[7:0], m[22:0]};
-    end
+    logic [4:0]  lz;
+    logic [24:0] t;
+    logic [26:0] s;
+    logic [8:0]  e;
+    logic [24:0] m;
+    logic        up;
+    // near: exact, so not rounded; at least the marker's bit is a normal number
+    lz = clz25(v_n | v_mark);
+    t = v_n << lz;
+    // far
+    e = {1'b0, v_e};
+    if (v_s[27])       begin s = {v_s[27:2], v_s[1] | v_s[0]}; e = e + 9'd1; end
+    else if (!v_s[26]) begin s = {v_s[25:0], 1'b0}; e = e - 9'd1; end
+    else                     s = v_s[26:0];
+    up = s[2] && (s[1] || s[0] || s[3]);
+    m = {1'b0, s[26:3]} + {24'h0, up};
+    if (m[24]) begin m = m >> 1; e = e + 9'd1; end
 
-    // alu_fin (sharc_fp_pkg)
-    fr = raw; fa = AF; fs = '0;
-    if (is_inf(raw)) begin
-        fa |= AV; fs |= AVS;
-        if (v_trunc) fr = (raw & SIGN) | 32'h7F7F_FFFF;
-    end else if (is_den_or_zero(raw)) begin
-        fa |= AZ;
-        if (raw[22:0] != 0) fs |= AUS;
-        fr = raw & SIGN;
+    if (v_near) begin
+        o_inf = 1'b0;
+        o_den = v_n < v_mark || v_n == 0;
+        o_us = v_n[23:0] != 0;                         // a denormal's v_n is below the marker: no top bit
+        o_sgn = v_sgn && v_n != 0;
+        o_v = {v_e - {3'h0, lz}, t[23:1]};
+    end else begin
+        o_inf = e >= 9'd255;
+        o_den = !o_inf && (!m[23] || e == 9'd0);
+        o_us = m[22:0] != 0;
+        o_sgn = v_sgn;
+        o_v = {e[7:0], m[22:0]};
     end
-    if (fr[31]) fa |= AN;
+    if (v_inf) begin o_inf = 1'b1; o_den = 1'b0; o_sgn = v_infr[31]; end
+
+    fa = AF; fs = '0;
+    fr = {o_sgn, o_v};
+    if (o_inf) begin
+        fa |= AV; fs |= AVS;
+        fr = {o_sgn, v_trunc ? 31'h7F7F_FFFF : INF[30:0]};
+    end else if (o_den) begin
+        fa |= AZ;
+        if (o_us) fs |= AUS;
+        fr = {o_sgn, 31'h0};
+    end
+    if (o_sgn) fa |= AN;
 end
 
 always_comb begin

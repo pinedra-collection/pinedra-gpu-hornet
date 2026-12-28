@@ -32,9 +32,9 @@ fitter's seed 5; the project has 1. Unlike Pinedra GPU, this core is built on Mi
 fetches it, unmodified, from `Template_MiSTer` at a fixed commit.
 
 The device is about 92 % full, and timing depends on the seed. `build.sh` does not check it: read
-`output_files/KonamiHornet.sta.summary`. The present source has no finished fit yet. Of the source just before the
-overlay panel (0x8010) seeds 1 and 2 have been tried, and neither meets the HDMI clock: seed 2 misses it by 0.036 ns,
-seed 1 by 0.075 ns, and both meet the others.
+`output_files/KonamiHornet.sta.summary`. The present source meets every clock with
+seed 2 (`./build.sh 2`): 0.305 ns are left on the HDMI clock, 0.343 on the SHARC's and 0.458 on the system's. No
+other seed has been tried.
 
 ## Benches
 

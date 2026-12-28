@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
     arm.epoch = rd32(CTRL + 0x30) >> 20;
     auto up = [&]() {
         until([&] { return rd32(CTRL + 0x10) == 0x544E4850 && rd32(CTRL + 0x3C) == 0xFFFFFFFF; }, 20000, "identity");
-        if (rd32(CTRL + 0x14) != 1 || rd64(CTRL + 0xC0) != 0x544E485000010011ull || rd64(CTRL + 0x58) != 0x10000ull || rd64(CTRL + 0x8010) != 1ull << 32 || rd64(CTRL + 0x18) != 0)
+        if (rd32(CTRL + 0x14) != 1 || rd64(CTRL + 0xC0) != 0x544E485000010011ull || rd64(CTRL + 0x58) != 0x10000ull || rd64(CTRL + 0x8010) != 3ull << 32 || rd64(CTRL + 0x18) != 0)
             FAIL("identity words");
     };
     up();

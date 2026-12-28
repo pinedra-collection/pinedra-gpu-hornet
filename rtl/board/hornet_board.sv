@@ -87,12 +87,14 @@ module hornet_board #(
     input  logic [31:0] s_rdata,
     input  logic [31:0] s_rdata_hi,
 
-    // picture: 512 x videoDimensions.y, a pixel every 4 clocks (25 kHz lines) or 5 (15.75 kHz)
+    // picture: videoDimensions' size, a pixel every 4 clocks (25 kHz lines) or 5 (15.75 kHz)
     output logic        vid_ce,
     output logic        vid_de,
     output logic [9:0]  vid_x, vid_y,
     output logic [7:0]  vid_r, vid_g, vid_b,
     output logic        vid_hb, vid_vb, vid_hs, vid_vs,
+    output logic        vid_f1,         // interlaced: 1 in the field of the even lines (sys/ascal.vhd's i_fl)
+    input  logic        opt15,          // a 24 kHz raster goes out at 15 kHz, interlaced
     output logic        vid_overrun,
 
     // Voodoo memory masters (vraster's Avalon ports)
@@ -733,13 +735,17 @@ always_ff @(posedge clk)
 
 hornet_video video (
     .clk, .reset,
-    .run, .lclk, .hpix, .pph, .vpos, .vtotal(vtotal),
+    .run, .il, .fld(o_fld),
+    .line_0(il ? o_lclk == 16'd0 : lclk == 16'd0), .hpix(il ? o_hpix : hpix), .pph(il ? o_pph : pph),
+    .vpos(il ? o_vpos : vpos), .vtotal(il ? (o_fld ? 12'd262 : 12'd263) : vtotal),
     .k_scroll(k037122_reg[8]), .k_incy(k037122_reg[9]), .k_incx(k037122_reg[10]),
     .k_ctl(k037122_reg[12]), .k_ctl2(k037122_reg[13]),
     .k_raddr(kv_addr), .k_rdata(kv_q),
     .c_req, .c_addr, .c_ack, .c_rdata,
     .s_read, .s_addr, .s_burst, .s_waitn, .s_rvalid, .s_rdata, .s_rdata_hi,
-    .v_live, .v_base(v_base0), .v_shown, .v_stride, .v_xoffs, .v_yoffs, .v_height, .hs_start, .vs_start,
+    .v_live, .v_base(v_base0), .v_shown, .v_stride, .v_width, .k_xoffs(v_xoffs), .k_yoffs(v_yoffs),
+    .v_xoffs(il ? 10'd54 : v_xoffs), .v_yoffs(il ? 10'd30 : v_yoffs), .v_height(il ? v_height >> 1 : v_height),
+    .hs_start(il ? 10'd730 : hs_start), .vs_now(il ? o_vs : {2'b0, vpos} >= vs_start),
     .clut_we, .clut_idx, .clut_data,
     .vid_ce, .vid_de, .vid_x, .vid_y, .vid_r, .vid_g, .vid_b, .vid_hb, .vid_vb, .vid_hs, .vid_vs,
     .overrun(vid_overrun)
@@ -759,7 +765,7 @@ logic        vb_restart;
 // Voodoo's vblank starts and stops at line 0 (m_vsyncstart 0, voodoo.cpp:2527-2603)
 wire  [11:0] vtotal = (vsync_on + vsync_off == 12'd0) ? 12'd428 : vsync_on + vsync_off;
 logic [9:0]  v_xoffs, v_yoffs;         // backPorch (0x208): horizontal + 2, vertical
-logic [9:0]  v_height;                 // videoDimensions (0x20C) bits 25:16
+logic [9:0]  v_width, v_height;        // videoDimensions (0x20C) bits 9:0, 25:16
 // MAME takes the line rate whose frame is nearest its current one, hornet.cpp's 58.05 Hz when the
 // game writes the timing (voodoo.cpp:2759-2790): under 333 lines 15.75 kHz, else 25 kHz (31.5 kHz
 // from 480 lines; no set asks for it). 15.75 kHz: 813 pixels of 5 clocks (15.744 kHz); 25 kHz:
@@ -771,6 +777,50 @@ wire  [2:0]  pdiv_m1 = slow ? 3'd4 : 3'd3;
 // it; vSync from line vSync.off to the frame's end (hornet.cpp's 428 lines' last 6 until written)
 wire  [9:0]  hs_start = (slow ? 10'd813 : 10'd640) - {2'b0, hsync_on} - 10'd1;
 wire  [11:0] vs_start = (vsync_off == 12'd0) ? vtotal - 12'd6 : vsync_off;
+
+// The 24 kHz raster at 15 kHz, interlaced: a second raster beside the game's, whose timing (vpos,
+// vblank) does not change. Two of the game's frames (2 x 428 x 2,560 clocks) are 525 lines of 4,174
+// and 10 clocks, which the last line takes: 15.33 kHz. Field 0, the even lines, is lines 0-262,
+// field 1 lines 0-261, and its frame starts in the middle of field 0's line 262, so vsync does too.
+// The porches are gradius4's own at 15 kHz: 54 pixels of 5 clocks, 30 lines, vsync 8 lines.
+// Field line 30 is 1.96 ms after the frame's start, line 222 14.5 ms: between two swaps.
+logic        il /*verilator public_flat_rd*/;
+logic        o_fld, o_par, o_half;
+logic [15:0] o_lclk;
+logic [9:0]  o_hpix, o_vpos;
+logic [2:0]  o_pph;
+wire         g_frame = run && !(ld_we && ld_sel == 4'd8) && lclk + 16'd1 >= line_clocks && {2'b0, vpos} + 12'd1 >= vtotal;
+wire         il_nx = opt15 && !slow;
+wire         o_vs = o_vpos == 10'd254 ? o_fld || o_half : o_vpos > 10'd254 && (o_vpos != 10'd262 || !o_half);
+always_ff @(posedge clk) begin
+    o_half <= o_lclk >= 16'd2087;
+    if (reset) begin
+        il <= 1'b0; o_fld <= 1'b0; o_par <= 1'b0; vid_f1 <= 1'b0;
+        o_lclk <= 16'd0; o_hpix <= 10'd0; o_pph <= 3'd0; o_vpos <= 10'd0;
+    end else begin
+        if (run) begin
+            if (o_lclk >= 16'd4173 && !(o_fld && o_vpos == 10'd261)) begin
+                o_lclk <= 16'd0; o_hpix <= 10'd0; o_pph <= 3'd0;
+                if (!o_fld && o_vpos == 10'd262) begin o_vpos <= 10'd0; o_fld <= 1'b1; end
+                else o_vpos <= o_vpos + 10'd1;
+                // inside vsync: hps_io reads it at vsync's end, the scaler with the picture
+                if (o_vpos == 10'd256) vid_f1 <= o_fld;
+            end else begin
+                o_lclk <= o_lclk + 16'd1;
+                if (o_pph == 3'd4) begin o_pph <= 3'd0; o_hpix <= o_hpix + 10'd1; end
+                else o_pph <= o_pph + 3'd1;
+            end
+        end
+        if (g_frame) begin
+            il <= il_nx;
+            o_par <= il && !o_par;
+            if (!il || o_par) begin
+                o_lclk <= 16'd0; o_hpix <= 10'd0; o_pph <= 3'd0; o_vpos <= 10'd0; o_fld <= 1'b0;
+            end
+        end
+        if (!il) vid_f1 <= g_frame && il_nx;
+    end
+end
 logic        clut_we;
 logic [5:0]  clut_idx;
 logic [23:0] clut_data;
@@ -787,13 +837,13 @@ always_ff @(posedge clk) begin
         // hornet.cpp's screen until the Voodoo's timing is written: 512 x 384 from (41, 27); the
         // sync pulse gradius4's
         vsync_on <= 12'd0; vsync_off <= 12'd0; v_xoffs <= 10'd41; v_yoffs <= 10'd27;
-        v_height <= 10'd384; hsync_on <= 8'h27;
+        v_width <= 10'd512; v_height <= 10'd384; hsync_on <= 8'h27;
     end else if (v_fbi_wr && h_addr[7:0] == 8'h89) begin
         vsync_on  <= h_wdata[11:0];
         vsync_off <= h_wdata[27:16];
     end
     if (v_fbi_wr && h_addr[7:0] == 8'h88) hsync_on <= h_wdata[7:0];
-    if (v_fbi_wr && h_addr[7:0] == 8'h83) v_height <= h_wdata[25:16];
+    if (v_fbi_wr && h_addr[7:0] == 8'h83) begin v_width <= h_wdata[9:0]; v_height <= h_wdata[25:16]; end
     if (v_fbi_wr && h_addr[7:0] == 8'h82) begin
         v_xoffs <= {2'b0, h_wdata[7:0]} + 10'd2;
         v_yoffs <= {2'b0, h_wdata[23:16]};

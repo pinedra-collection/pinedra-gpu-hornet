@@ -27,7 +27,6 @@ assign {UART_RTS, UART_TXD, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
 assign VGA_SL = 0;
-assign VGA_F1 = 0;
 assign VGA_SCALER  = 0;
 assign VGA_DISABLE = 0;
 assign HDMI_FREEZE = 0;
@@ -68,8 +67,8 @@ localparam CONF_STR = {
 `endif
 	"-;",
 	// the game's DIP switches, bit i of its byte at status[25 + i], 0 for the port's default
-	// (hornet.cpp: 0x7B), so the ARM reads 0x7B ^ status[32:25]. Bit 27 is the harness, always JAMMA
-	"O[25],Monitor Type,24KHz,15KHz;",
+	// (hornet.cpp: 0x7B, but Monitor Type 15 kHz), so the ARM reads 0x7A ^ status[32:25]. Bit 27 is the harness, always JAMMA
+	"O[25],Monitor Type,15KHz,24KHz;",
 	"O[30],Screen Flip (V),Off,On;",
 	"O[31],Screen Flip (H),Off,On;",
 	"O[32],Skip Post,On,Off;",
@@ -245,7 +244,7 @@ hornet_board board (
 	.c_req, .c_addr, .c_ack, .c_rdata,
 	.s_read, .s_addr, .s_burst, .s_waitn, .s_rvalid, .s_rdata, .s_rdata_hi,
 	.vid_ce, .vid_de, .vid_x(), .vid_y(), .vid_r, .vid_g, .vid_b,
-	.vid_hb, .vid_vb, .vid_hs, .vid_vs, .vid_overrun(vid_overrun),
+	.vid_hb, .vid_vb, .vid_hs, .vid_vs, .vid_f1(VGA_F1), .opt15(!status[25]), .vid_overrun(vid_overrun),
 	.v_fbw_read(m_read[0]),  .v_fbw_write(m_write[0]),  .v_fbw_waitn(m_waitn[0]),
 	.v_fbcw_read(m_read[1]), .v_fbcw_write(m_write[1]), .v_fbcw_waitn(m_waitn[1]),
 	.v_fbaw_read(m_read[2]), .v_fbaw_write(m_write[2]), .v_fbaw_waitn(m_waitn[2]),

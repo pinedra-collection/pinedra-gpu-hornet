@@ -400,7 +400,7 @@ always_ff @(posedge clk) begin
             if (b > $signed({2'b0, clip_r})) b = $signed({2'b0, clip_r});
         end
         if (a < 0) a = 0;
-        if (b > 12'sd512) b = 12'sd512;
+        if (b > $signed({2'b0, rowpix})) b = $signed({2'b0, rowpix});
         // the empty test is the next clock's
         cx0 <= a; cx1 <= b;
         row_skip <= l_skip;

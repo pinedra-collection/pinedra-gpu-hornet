@@ -86,13 +86,20 @@ inputs. What the specification leaves open:
 | 0x60, 0x68 | cleared when the core is loaded, not by a reset: the daemon writes them once a load |
 | 0x2008 | written just after each vblank starts, count and buffer, and again with the same count when a line of the frame first comes from another buffer. The game swaps after the vblank, so the word of the vblank itself names the buffer of the frame that ended, and the second one the buffer of the frame to come. After a reset the picture is black behind the tilemap until the first swap, whatever buffer the word names |
 | 0x2018 | the OSD's "Reset and close OSD" flips bit 0, "Service Mode" bit 62 |
-| 0x8010 | the panel, written by the ARM: bit 0 on, bits 27:3 the address (8-aligned) in 0x30000000 to 0x3FFFFFFF. 132 x 70 pixels, RGB565, 264 bytes a row, the top row first, shown at left 372, top 8 of the 512-wide picture in place of both layers, through the Voodoo's CLUT like the 3D picture. Read once a frame, a line before line 0. The core writes {1, 0} after a load and after the OSD's or the HPS's reset: 0x8014 = 1 says it has the panel, so the ARM writes the low word alone |
+| 0x8010 | the panel, written by the ARM: bit 0 on, bits 27:3 the address (8-aligned) in 0x30000000 to 0x3FFFFFFF. 132 x 70 pixels, RGB565, 264 bytes a row, the top row first, shown at left 372, top 8 of the 512-wide picture in place of both layers, through the Voodoo's CLUT like the 3D picture. Read once a frame, a line before line 0. Cleared after a load and after the OSD's or the HPS's reset; the ARM writes the low word alone |
+| 0x8014 | what the core has, written with 0x8010's clearing: bit 0 the panel, bit 1 the OSD's Monitor Type with 15 kHz as 0. Now 3 |
 | 0x2020-0x2037 | 0 (Pinedra's debug words) |
 | Addresses | 0x30000000 plus the low 28 bits, whatever the command says |
 
 The keyboard comes as key events only (`J` in CONF_STR, not `J1`); player 2's pad as type 5.
 
-The game's DIP byte is `0x7B ^ status[32:25]`: Monitor Type bit 25, Screen Flip (V) 30,
+With 15 kHz chosen (status bit 25 at 0) and the raster in force the 24 kHz one, the core sends the picture out at 15.33 kHz
+interlaced: Thrill Drive and Teraburst, which have no 15 kHz mode, and any game from a load or a reset until it writes the
+Voodoo's timing. The game's vblank, 0x2008 and the swaps stay as they are. Each of the game's frames is one field, the even
+lines and the odd in turn. The panel is then on lines 8-77 of each field.
+
+The game's DIP byte is `0x7A ^ status[32:25]` with bit 1 of 0x8014 set, else `0x7B ^ status[32:25]` (Gradius IV's;
+bit 0 is Monitor Type, 1 for 24 kHz): Monitor Type bit 25, 0 for 15 kHz, Screen Flip (V) 30,
 (H) 31, Skip Post 32; bits 26 to 29 have no line. 27 is the harness, 0 for
 JAMMA; the ARM ignores it.
 

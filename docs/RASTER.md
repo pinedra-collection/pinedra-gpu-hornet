@@ -24,7 +24,7 @@ Census over attract (frames 0-30000) and play (0-15000, coin at 4400), 39.3 M tr
   value, levels 0-5, all aspect ratios, S-wider: one level a texture, no LOD computation.
 - `alphaMode` (6 values): alpha test function 4 against reference 0; blend off, or source
   factors 0/1/2/4 and destination 0/1/4/5.
-- `fbzMode` (7 values): clipping (always 512x384), chroma key on or off (colour 0), W-buffer,
+- `fbzMode` (7 values): clipping (always 512x384; nbapbp at 15 kHz 600x236), chroma key on or off (colour 0), W-buffer,
   depth functions 3, 6, 7, depth bias (`zaColor` 0 or 0xFFFF), dither off/4x4/2x2, aux mask on
   or off, draw to the back buffer, y origin bottom.
 - Commands: triangle, fast fill, swap buffer, nop; status reads. Texture memory writes

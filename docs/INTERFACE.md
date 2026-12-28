@@ -60,7 +60,7 @@ Words of this core. 0x3000 to 0x4CFF are not free: from Pinedra's interface leve
 |---|---|---|
 | 0x8000 | core | [31:0] SHARC status as the PPC reads it at 0x780C0000 (`comm_sharc[0]` with `dsp_state`); [47:32] SHARC writes counted; [63:48] `COMM` writes executed. Both counts are 0 at a session's start |
 | 0x8008 | core | [15:0] Voodoo buffer swaps counted |
-| 0x8010 | ARM (low word) | A panel over both layers: bit 0 on, [27:3] its address, 8-aligned. 132 x 70 pixels, RGB565, 264 bytes a row, at left 372, top 8. Read once a frame, a line before the frame's first. The core writes 0 here, and 1 to the high word (0x8014) to say it has the panel, after a load and after a reset from the OSD or the HPS |
+| 0x8010 | ARM (low word) | A panel over both layers: bit 0 on, [27:3] its address, 8-aligned. 132 x 70 pixels, RGB565, 264 bytes a row, at left 372, top 8. Read once a frame, a line before the frame's first. The core writes 0 here, and 3 to the high word (0x8014), after a load and after a reset from the OSD or the HPS: bit 0 = it has the panel, bit 1 = Monitor Type 0 is 15 kHz |
 
 0x8000 is one 64-bit write, on every change. After the ARM sends a `COMM` write, a status with an older `COMM` count
 is from before it: the emulated PPC's read waits for the count. The board's PPC never sees that gap, because its
@@ -161,7 +161,9 @@ read at 0x2010:
 - Bits 32:25 for the game's eight switches, each 0 for the port's default. The game's byte is its default with those bits inverted: 0x7B for
   Gradius IV and NBA Play By Play, 0x3F for Thrill Drive, 0x7F for Teraburst.
   Bits 26 to 29 have no line in the OSD, and the ARM ignores 27, the harness: always JAMMA.
-- Monitor Type is one of them, 24 kHz as 0 and 15 kHz as 1. The game reads it at power-on, so a change needs a reset.
+- Monitor Type is one of them, 15 kHz as 0, the default, and 24 kHz as 1; the other way round in a core without bit 1 in 0x8014. The game reads it at
+  power-on, so a change needs a reset. In MAME Gradius IV gives 512 x 192 and NBA Play By Play 600 x 236 at 15 kHz. Thrill Drive and Teraburst have no such
+  mode: with 15 kHz chosen the core sends their 512 x 384 out interlaced, and their timing stays ([`HOST_PORT.md`](HOST_PORT.md)).
 - Bits 25 to 61 are a game's, 62 is Service Mode. Bits 24:1 are Pinedra's (7:1 the daemon's analog video options) and bit 63 is Quit.
 
 ## On the FPGA side

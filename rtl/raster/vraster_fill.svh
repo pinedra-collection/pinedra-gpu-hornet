@@ -2,8 +2,8 @@
 //
 // vraster's fast fill (MAME rasterizer_fastfill, enqueue_fastfill): every row of the clip
 // rectangle, the colour buffer from color1 through the dither the fbzMode names (indexed by the
-// unflipped y, as MAME's), then the aux buffer from zaColor. A row is one burst on memFbWrite, a
-// wide master's: two words (four pixels) a handshake from an even word, pixels outside the clip
+// unflipped y, as MAME's), then the aux buffer from zaColor. A row is one burst on memFbWrite, or
+// two past 128 beats (the DDR3 port's most), a wide master's: two words (four pixels) a handshake from an even word, pixels outside the clip
 // with their byte enables off.
 
 // MAME dither_helper: matrices and the hardware equations (voodoo_render.h dither_rb, dither_g)
@@ -31,7 +31,9 @@ logic [9:0]  fl_y, fl_x, fl_x0, fl_x1, fl_y1;      // current row, word cursor, 
 logic        fl_aux;                                // this burst is the aux buffer's
 logic [20:0] fl_row;                                // byte offset of the row (colour buffer)
 logic [20:0] fl_auxrow;
-logic [8:0]  fl_w0, fl_w1, fl_w;                    // first, last, current word of the burst
+logic [8:0]  fl_w0, fl_w1, fl_w;                    // first, last, current word of the row
+logic [8:0]  fl_e0, fl_b, fl_e;                     // the first burst's last word; this burst's first, last
+wire  [8:0]  fl_split = (fl_w1 - fl_w0 > 9'd255) ? fl_w0 + 9'd255 : fl_w1;
 logic        fl_first;
 
 wire [9:0] clip_l = clipLR[25:16], clip_r = clipLR[9:0], clip_t = clipTB[25:16], clip_b = clipTB[9:0];
@@ -65,14 +67,15 @@ always_ff @(posedge clk) begin
         fl_row <= rgboffs[fbzMode[15:14] == 2'd0 ? frontbuf : backbuf] + rb;
         fl_auxrow <= auxoffs + rb;
         fl_aux <= !fbzMode[9];                          // no colour pass: aux only
-        fl_w <= fl_w0;
+        fl_w <= fl_w0; fl_b <= fl_w0; fl_e <= fl_split; fl_e0 <= fl_split;
         fl_first <= 1'b1;
         fs <= F_BURST;
     end
     F_BURST: if (io_memFbWrite_waitRequestn) begin
         fl_first <= 1'b0;
-        if (fl_w + 9'd1 == fl_w1) begin
-            if (!fl_aux && fbzMode[10] && aux_ok) begin fl_aux <= 1'b1; fl_w <= fl_w0; fl_first <= 1'b1; end
+        if (fl_w + 9'd1 == fl_e) begin
+            if (fl_e != fl_w1) begin fl_w <= fl_w + 9'd2; fl_b <= fl_w + 9'd2; fl_e <= fl_w1; fl_first <= 1'b1; end
+            else if (!fl_aux && fbzMode[10] && aux_ok) begin fl_aux <= 1'b1; fl_w <= fl_w0; fl_b <= fl_w0; fl_e <= fl_e0; fl_first <= 1'b1; end
             else fs <= F_NEXT;
         end else fl_w <= fl_w + 9'd2;
     end
@@ -87,8 +90,8 @@ always_comb begin
     xa = {fl_w, 1'b0}; xb = {fl_w, 1'b1}; xc = {fl_w + 9'd1, 1'b0}; xd = {fl_w + 9'd1, 1'b1};
     io_memFbWrite_read = 1'b0;
     io_memFbWrite_write = fs == F_BURST;
-    io_memFbWrite_address = FB_BASE + {11'h0, (fl_aux ? fl_auxrow : fl_row)} + {21'h0, fl_w0, 2'b00};
-    io_memFbWrite_burstCount = {2'b0, fl_w1 - fl_w0 + 9'd1};
+    io_memFbWrite_address = FB_BASE + {11'h0, (fl_aux ? fl_auxrow : fl_row)} + {21'h0, fl_b, 2'b00};
+    io_memFbWrite_burstCount = {2'b0, fl_e - fl_b + 9'd1};
     io_memFbWrite_byteEnable = {{2{xb >= fl_x0 && xb < fl_x1}}, {2{xa >= fl_x0 && xa < fl_x1}}};
     io_memFbWrite_writeData = fl_aux ? {zaColor[15:0], zaColor[15:0]} : {fill_pix(fl_y, xb), fill_pix(fl_y, xa)};
     io_memFbWrite_byteEnableHi = {{2{xd >= fl_x0 && xd < fl_x1}}, {2{xc >= fl_x0 && xc < fl_x1}}};

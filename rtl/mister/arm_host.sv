@@ -290,7 +290,7 @@ always_ff @(posedge clk) begin
         4'd3: begin pw_a <= CTRL + 32'h38; pw_d <= {32'hFFFF_FFFF, 32'd0}; end      // no epoch taken
         4'd4: begin pw_a <= CTRL + 32'h58; pw_d <= {16'd0, RELEASE}; end
         4'd5: begin pw_a <= CTRL + 32'hC0; pw_d <= {TAG, LEVEL, SHARED}; end
-        4'd6: begin pw_a <= CTRL + 32'h8010; pw_d <= {32'd1, 32'd0}; end            // hornet_video's panel: there, off
+        4'd6: begin pw_a <= CTRL + 32'h8010; pw_d <= {32'd3, 32'd0}; end            // the panel: off; 0x8014: features, docs/HOST_PORT.md
         default: begin pw_a <= CTRL + 32'h10; pw_d <= {16'd0, LEVEL, TAG}; tmr <= 16'd0; cold <= 1'b0; m <= M_RUN; end
         endcase
     end
