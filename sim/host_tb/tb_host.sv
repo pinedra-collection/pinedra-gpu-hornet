@@ -26,9 +26,13 @@ module tb_host #(parameter int POLL = 1024) (
     input  logic [31:0] fb_shown,
     input  logic [10:0] ps2_key,
     input  logic [31:0] joy0, joy1,
-    input  logic [15:0] joy0_l,
+    input  logic [15:0] joy0_l, joy1_l,
     input  logic [63:0] status,
     output logic [15:0] osd_hide,
+    output logic        weave, ar_held, ar_full,
+    input  logic        io_enable, io_strobe,   // HPS_BUS, Main's side
+    input  logic [15:0] io_din,
+    output logic [15:0] io_dout,
     output logic        opt_set,
     output logic [15:0] opt_new,
     input  logic        DDRAM_BUSY,
@@ -60,9 +64,25 @@ arm_host #(.POLL(POLL)) dut (
     .hw_valid, .hw_ready(host_ready), .hw_sel, .hw_addr, .hw_be, .hw_wdata,
     .hr_valid, .hr_ready, .hr_addr, .hr_rvalid, .hr_rdata,
     .st_comm, .st_dsp_wr, .st_swaps, .vblank, .fb_shown,
-    .ps2_key, .ps2_mouse(25'd0), .ps2_mouse_ext(16'd0), .joy0, .joy1, .joy0_l, .joy0_r(16'd0), .status,
-    .osd_hide, .opt_set, .opt_new
+    .ps2_key, .ps2_mouse(25'd0), .ps2_mouse_ext(16'd0), .joy0, .joy1, .joy0_l, .joy0_r(16'd0), .joy1_l, .status,
+    .osd_hide, .weave, .str_we, .str_wa, .str_wd, .ar_held, .ar_full, .opt_set, .opt_new
 );
+
+// the menu text behind the framework's own hps_io
+wire        str_we;
+wire [9:0]  str_wa;
+wire [7:0]  str_wd;
+wire [35:0] ext_bus;
+wire [45:0] HPS_BUS;
+assign HPS_BUS[31:16] = io_din;
+assign HPS_BUS[35:33] = {1'b0, io_enable, io_strobe};
+assign HPS_BUS[45:38] = 8'd0;
+assign io_dout = HPS_BUS[15:0];
+osd_conf #(.HEAD({"Test;;", "-;", "R[63],Quit;", "h0H1-"}), .TAIL({"O[25],Own,A,B;", "V,v1;"})) conf (
+    .clk, .io_enable(ext_bus[34]), .io_strobe(ext_bus[33]), .io_din(ext_bus[31:16]),
+    .sel(ext_bus[32]), .dout(ext_bus[15:0]), .we(str_we), .wa(str_wa), .wd(str_wd));
+hps_io #(.CONF_STR("Test;;")) hps (.clk_sys(clk), .HPS_BUS, .EXT_BUS(ext_bus), .status_menumask(osd_hide),
+    .status_in(128'd0), .status_set(1'b0), .ioctl_wait(1'b0));
 
 // the other masters: 64-beat reads, one after the other
 logic [11:0] ta;

@@ -3,6 +3,7 @@
 #
 # build.sh [SEED] - the core with Quartus Prime Lite 17.0.2: output_files/KonamiHornet.rbf.
 # MiSTer's framework (sys/) is taken unmodified from Template_MiSTer at the commit below.
+# build.sh sys - that alone.
 set -eu
 cd "$(dirname "$0")"
 SYS=d6324f239f43d3b357ddcd82326e10533e32af6e
@@ -13,5 +14,6 @@ if [ ! -d sys ]; then
     git -C "$t" archive FETCH_HEAD sys | tar -x
     rm -rf "$t"
 fi
+[ "${1:-}" != sys ] || exit 0
 [ $# -eq 0 ] || sed -i "s/^\(set_global_assignment -name SEED\) .*/\1 $1/" KonamiHornet.qsf
 quartus_sh --flow compile KonamiHornet

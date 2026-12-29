@@ -31,7 +31,6 @@ assign VGA_SCALER  = 0;
 assign VGA_DISABLE = 0;
 assign HDMI_FREEZE = 0;
 assign HDMI_BLACKOUT = 0;
-assign HDMI_BOB_DEINT = 0;
 
 assign AUDIO_S = 0;
 assign AUDIO_L = 0;
@@ -44,7 +43,10 @@ assign BUTTONS = 0;
 
 //////////////////////////////////////////////////////////////////
 
-wire [1:0] ar = status[122:121];
+// Pinedra Collection's own setting comes as option bit 7, held through 0x68, 1 for full screen as in Pinedra GPU's
+// core; its menu text has no line for bits 122:121
+wire       ar_held, ar_full;
+wire [1:0] ar = ar_held ? {1'b0, ar_full} : status[122:121];
 
 // HDMI rotation (hornet_rotate): Auto is Off, gradius4 being horizontal; 3:4 when rotated
 wire [1:0] rot_sel    = status[67:66];
@@ -58,9 +60,16 @@ assign VIDEO_ARX = (!ar) ? (rotate_en ? 12'd3 : 12'd4) : (ar - 1'd1);
 assign VIDEO_ARY = (!ar) ? (rotate_en ? 12'd4 : 12'd3) : 12'd0;
 
 `include "build_id.v"
-localparam CONF_STR = {
+// The menu text (rtl/mister/osd_conf.sv). A program on the ARM can put lines of its own over CONF_TAIL
+// (docs/HOST_PORT.md). Items Main does not draw (J, jn, V) stay the last: it counts them when a line is chosen
+localparam CONF_HEAD = {
 	"KonamiHornet;;",
 	"-;",
+	// Pinedra's daemon shows it (0x60, bits 0 and 1) and watches it (0x2018 bit 63)
+	"h0H1R[63],Quit to Pinedra Collection;",
+	"h0H1-"
+};
+localparam CONF_TAIL = {
 	"H5O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 `ifdef MISTER_FB
 	"H5O[67:66],Orientation,Auto,Off,CW,CCW;",
@@ -75,8 +84,6 @@ localparam CONF_STR = {
 	"-;",
 	// the game's test switch: the ARM presses it when 0x2018 bit 62 flips
 	"R[62],Service Mode;",
-	// Pinedra's daemon shows it (0x60, bits 0 and 1) and watches it (0x2018 bit 63)
-	"h0H1R[63],Quit to Pinedra Collection;",
 	"R[0],Reset and close OSD;",
 	// Pinedra's bit order: joystick bits 4-11 are A, B, X, Y, L, R, Select, Start. J, not J1, which has
 	// Main turn the keyboard into a joystick: the keys go to the ARM as the input ring's key events
@@ -90,18 +97,27 @@ wire direct_video;
 wire   [1:0] buttons;
 wire [127:0] status;
 wire  [31:0] joystick_0, joystick_1;
-wire  [15:0] joystick_l_analog_0, joystick_r_analog_0;
+wire  [15:0] joystick_l_analog_0, joystick_r_analog_0, joystick_l_analog_1;
 wire  [10:0] ps2_key;
 wire  [24:0] ps2_mouse;
 wire  [15:0] ps2_mouse_ext;
 wire  [15:0] osd_hide, opt_new;
-wire         opt_set;
+wire         opt_set, weave;
 
-hps_io #(.CONF_STR(CONF_STR)) hps_io
+wire  [35:0] ext_bus;
+wire         str_we;
+wire   [9:0] str_wa;
+wire   [7:0] str_wd;
+osd_conf #(.HEAD(CONF_HEAD), .TAIL(CONF_TAIL)) osd_conf (
+	.clk(clk_sys), .io_enable(ext_bus[34]), .io_strobe(ext_bus[33]), .io_din(ext_bus[31:16]),
+	.sel(ext_bus[32]), .dout(ext_bus[15:0]), .we(str_we), .wa(str_wa), .wd(str_wd)
+);
+
+hps_io #(.CONF_STR("KonamiHornet;;")) hps_io	// (osd_conf answers for it)
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
-	.EXT_BUS(),
+	.EXT_BUS(ext_bus),
 	.gamma_bus(),
 
 	.forced_scandoubler(forced_scandoubler),
@@ -117,6 +133,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.joystick_1(joystick_1),
 	.joystick_l_analog_0(joystick_l_analog_0),
 	.joystick_r_analog_0(joystick_r_analog_0),
+	.joystick_l_analog_1(joystick_l_analog_1),
 	.ps2_key(ps2_key),
 	.ps2_mouse(ps2_mouse),
 	.ps2_mouse_ext(ps2_mouse_ext),
@@ -222,9 +239,13 @@ arm_host host (
 	.st_comm, .st_dsp_wr, .st_swaps, .vblank,
 	.fb_shown(32'h3F40_0000 + {6'h0, v_shown}),
 	.ps2_key, .ps2_mouse, .ps2_mouse_ext, .joy0(joystick_0), .joy1(joystick_1),
-	.joy0_l(joystick_l_analog_0), .joy0_r(joystick_r_analog_0), .status(status[63:0]),
-	.osd_hide, .opt_set, .opt_new
+	.joy0_l(joystick_l_analog_0), .joy0_r(joystick_r_analog_0), .joy1_l(joystick_l_analog_1), .status(status[63:0]),
+	.osd_hide, .weave, .str_we, .str_wa, .str_wd, .ar_held, .ar_full, .opt_set, .opt_new
 );
+
+// interlaced on HDMI: a field at a time unless the program asks for both in one picture, which combs
+// where things move
+assign HDMI_BOB_DEINT = !weave;
 
 wire        d_we, d_ready;
 wire [25:0] d_addr;

@@ -5,3 +5,5 @@
 /c5_pin_model_dump.txt
 /hps_isw_handoff/
 /*.done
+# What the benches build
+/sim/obj_dir/

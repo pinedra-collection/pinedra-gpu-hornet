@@ -6,6 +6,7 @@ From elsewhere it has:
 | File | What | Terms |
 |---|---|---|
 | `rtl/mister/sdram/sdram.sv`, `sim/common/` | Sorgelig's SDRAM controller for MiSTer, extended, and the memory's models for the benches (`PROVENANCE.md` beside them) | GPL 3 or later |
+| `rtl/mister/ascal_hornet.vhd` | MiSTer's scaler, `sys/ascal.vhd` (Avalon Scaler, TEMLIB), with more registers | The author's: freely distributed and used for any purpose, as its header says; our changes GPL 3 or later |
 | `rtl/pinedra/` | `input_bridge.sv` and `sync_fifo.sv` of Pinedra GPU SPEC VR2, unmodified | LGPL 3 (`COPYING.LESSER` beside them) |
 | `rtl/pll.v`, `rtl/pll.qip`, `rtl/pll/` | The clock block as Intel's tools generate it | Intel terms in the file headers: use for programming Intel logic devices |
 

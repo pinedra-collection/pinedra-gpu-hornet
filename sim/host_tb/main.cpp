@@ -7,6 +7,7 @@
 // ring, the OSD's words, the CG ROM in SDRAM.
 //
 //     scripts/run_verilator.sh host_tb [+seed=N] [+sessions=N] [+lat=N] [+busy=N]
+//         [+osd=<file>: the control block as Pinedra Collection's `PND_OSD_MEM=<file> pinedra_osd.py put osd.txt` left it]
 #include "Vtb_host.h"
 #include "Vtb_host___024root.h"
 #include "verilated.h"
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <string>
 #include <vector>
 
 double sc_time_stamp() { return 0; }
@@ -111,6 +113,26 @@ template <class F> static bool until(F f, uint64_t limit, const char *what) {
     return true;
 }
 
+// Main's side: a command, then a word a strobe
+static uint16_t io_word(uint16_t v) {
+    t->io_din = v; for (int k = 0; k < 3; k++) clock1();
+    t->io_strobe = 1; clock1(); t->io_strobe = 0;
+    for (int k = 0; k < 3; k++) clock1();
+    return t->io_dout;
+}
+static uint16_t io_cmd(uint16_t cmd) { t->io_enable = 1; io_word(cmd); uint16_t v = io_word(0); t->io_enable = 0; for (int k = 0; k < 4; k++) clock1(); return v; }
+static std::string menu() {
+    std::string s; t->io_enable = 1; io_word(0x14);
+    for (int i = 0; i < 1100; i++) { uint16_t v = io_word(0); if (!v) break; if (v > 255) FAIL("menu character %d is %04X", i, v); s += (char)v; }
+    t->io_enable = 0; for (int k = 0; k < 4; k++) clock1();
+    return s;
+}
+static std::string menu_head() { std::string s = "Test;;-;R[63],Quit;h0H1-"; s.resize(95, '.'); return s + ";"; }
+static std::string lines(int len) { std::string s; for (int i = 0; i < len; i++) s += (char)(33 + rnd(94)); return s; }
+static void put_lines(const std::string &s) { for (int i = 0; i < 928; i++) { wr32(CTRL + 0x3000 + 8 * i, rnd32() << 8 | (i < (int)s.size() ? (uint8_t)s[i] : 0)); wr32(CTRL + 0x3004 + 8 * i, rnd32()); } }
+static void number(uint8_t n) { wr32(CTRL + 0x60, (rd32(CTRL + 0x60) & 0xFFFF) | n << 16); }
+static void is_menu(const std::string &tail, const char *what) { std::string m = menu(), w = menu_head() + tail; if (m != w) FAIL("the menu text %s: %zu characters, expected %zu: %.140s", what, m.size(), w.size(), m.c_str()); }
+
 // the ARM's side of a session
 struct Arm {
     uint32_t size = 1024, tail = 0, epoch = 0, cmds = 0, data = 0, reads = 0, fence_n = 0;
@@ -173,8 +195,8 @@ int main(int argc, char **argv) {
     srand(seed);
     t = new Vtb_host;
     for (auto &b : mem) b = (uint8_t)rand();
-    // what an earlier core left: a tail, an epoch, OSD words with their tags
-    wr32(CTRL + 0x60, 0xFFFF); wr32(CTRL + 0x64, 0x45444948); wr32(CTRL + 0x68, 0xFFFFFFFF); wr32(CTRL + 0x6C, 0x444C4F48);
+    // what an earlier core left: a tail, an epoch, OSD words with their tags, lines with a number
+    wr32(CTRL + 0x60, 0x09FFFF); wr32(CTRL + 0x64, 0x45444948); wr32(CTRL + 0x68, 0xFFFFFFFF); wr32(CTRL + 0x6C, 0x444C4F48);
     t->rst = 1; t->restart = 1; t->status = 0; t->traffic = 1;
     for (int i = 0; i < 20; i++) clock1();
     t->rst = 0;
@@ -185,19 +207,61 @@ int main(int argc, char **argv) {
     arm.epoch = rd32(CTRL + 0x30) >> 20;
     auto up = [&]() {
         until([&] { return rd32(CTRL + 0x10) == 0x544E4850 && rd32(CTRL + 0x3C) == 0xFFFFFFFF; }, 20000, "identity");
-        if (rd32(CTRL + 0x14) != 1 || rd64(CTRL + 0xC0) != 0x544E485000010011ull || rd64(CTRL + 0x58) != 0x10000ull || rd64(CTRL + 0x8010) != 3ull << 32 || rd64(CTRL + 0x18) != 0)
+        if (rd32(CTRL + 0x14) != 1 || rd64(CTRL + 0xC0) != 0x544E485000010016ull || rd64(CTRL + 0x58) != 0x10000ull || rd64(CTRL + 0x8010) != 7ull << 32 || rd64(CTRL + 0x8018) != 0 || t->weave || rd64(CTRL + 0x18) != 0)
             FAIL("identity words");
     };
     up();
     if (rd64(CTRL + 0x60) || rd64(CTRL + 0x68)) FAIL("OSD words kept");
     for (int i = 0; i < 5000; i++) clock1();             // the old epoch's ring is left alone (expect is empty)
     if (t->osd_hide) FAIL("an earlier core's lines hidden");
+    if (t->weave) FAIL("weave before the ARM says so");
+    wr32(CTRL + 0x8018, 2 | rnd(2)); until([&] { return t->weave; }, 3000, "weave");
+    wr32(CTRL + 0x8018, 1); until([&] { return !t->weave; }, 3000, "bob, with bit 0");
+    wr32(CTRL + 0x8018, 2 | rnd(2)); until([&] { return t->weave; }, 3000, "weave");
     wr32(CTRL + 0x60, 0x0005); wr32(CTRL + 0x64, 0x45444948);
     // options held: bits 6:1 at 0x2A; hps_io's answer is the option word taking opt_new
     wr32(CTRL + 0x68, 0x007E002A); wr32(CTRL + 0x6C, 0x444C4F48); t->status = 0x100000001000ull;
     until([&] { return t->opt_set; }, 5000, "option request");
     if (t->opt_new != 0x102A) FAIL("held options %04X", t->opt_new);
+    if (t->ar_held) FAIL("Aspect ratio held without bit 7");
     t->status = (t->status & ~0xFFFFull) | t->opt_new;
+    // Aspect ratio, bit 7, as the daemon holds it: full screen, original, and without the tag not held
+    wr32(CTRL + 0x68, 0x00FE00AA); until([&] { return t->ar_held && t->ar_full; }, 5000, "full screen held");
+    until([&] { return t->opt_set; }, 5000, "option request for bit 7"); t->status = (t->status & ~0xFFFFull) | t->opt_new;
+    wr32(CTRL + 0x68, 0x00FE002A); until([&] { return t->ar_held && !t->ar_full; }, 5000, "original held");
+    until([&] { return t->opt_set; }, 5000, "option request for bit 7 at 0"); t->status = (t->status & ~0xFFFFull) | t->opt_new;
+    wr32(CTRL + 0x6C, 0); until([&] { return !t->ar_held; }, 5000, "Aspect ratio let go");
+    wr32(CTRL + 0x6C, 0x444C4F48);
+
+    // a program's OSD lines
+    const std::string own = "O[25],Own,A,B;V,v1;";
+    const uint64_t COPY = 58 * (POLL + 400) + 4000;     // clocks a copy may take
+    auto wait = [&](uint64_t n) { while (n--) clock1(); };
+    is_menu(own, "after a load, an earlier core's lines in memory");
+    if (io_cmd(0x2E) != 5) FAIL("hps_io's own answers: the menu mask");
+    std::string a = lines(700), b = lines(927), c = lines(3);
+    put_lines(a); wait(5000); is_menu(own, "before the number");
+    number(1); wait(COPY); is_menu(a, "with a program's lines");
+    if (t->osd_hide != 5) FAIL("the hidden lines after a number");
+    put_lines(b); wait(COPY); is_menu(a, "with the same number");
+    number(2); wait(COPY); is_menu(b, "of 927 characters");
+    put_lines(c); number(3); wait(20 * POLL + rnd(3000)); put_lines(a); number(4); wait(COPY); is_menu(a, "with a new number during a copy");
+    put_lines(c); number(0); wait(COPY); is_menu(a, "with number 0");
+    wr32(CTRL + 0x64, 0); number(5); wait(COPY); is_menu(a, "with no tag");
+    number(0); wr32(CTRL + 0x64, 0x45444948); wait(5000);
+    number(6); wait(20 * POLL); number(0); wait(COPY); is_menu(c, "with a 0 during the copy");
+    std::string now_lines = c; uint8_t num = 6; unsigned copies = 6;
+
+    if (const char *f = Verilated::commandArgsPlusMatch("osd="); f && *f) {
+        std::vector<uint8_t> m(0x5000); FILE *h = fopen(strchr(f, '=') + 1, "rb");
+        if (!h || fread(m.data(), 1, m.size(), h) != m.size()) { fprintf(stderr, "%s: not a control block\n", f); return 1; }
+        fclose(h);
+        memcpy(&mem[CTRL + 0x3000 - 0x30000000], &m[0x3000], 928 * 8);
+        now_lines.clear(); for (int i = 0; i < 928 && m[0x3000 + 8 * i]; i++) now_lines += (char)m[0x3000 + 8 * i];
+        if (now_lines.empty()) FAIL("no lines in %s", f);
+        num = m[0x62] == num ? num + 1 : m[0x62]; number(num); wait(COPY); is_menu(now_lines, "of pinedra_osd.py"); copies++;
+        printf("%s\n", menu().c_str());
+    }
 
     unsigned edge_n = 0;
     uint64_t total = 0, aborts = 0, resets = 0, stops = 0, cmds = 0;
@@ -219,6 +283,9 @@ int main(int argc, char **argv) {
         cmds += arm.cmds;
         if (end == 2) { arm.ring(); until([&] { return arm.room() >= 8; }, 400000, "room"); arm.put(0x03000000 + rnd(1000)); arm.put(0x81100000); arm.put(0); arm.put(0xBAD); }
         arm.ring();
+        // lines while the ring works; a session cut off or a reset may fall into the copy
+        bool copy = rnd(2);
+        if (copy) { now_lines = lines(rnd(928)); put_lines(now_lines); num = num % 255 + 1; number(num); copies++; }
         if (end == 0 || end == 1) {
             for (int k = rnd(3000); k > 0; k--) clock1();
             in_session = false;
@@ -235,6 +302,8 @@ int main(int argc, char **argv) {
                 for (int k = 0; k < 4000; k++) clock1();  // the old epoch is not taken up again
                 if (rd32(CTRL + 0x3C) != 0xFFFFFFFF) FAIL("a session after the reset");
                 if (t->osd_hide != 5) FAIL("the hidden lines lost in the reset");
+                if (t->weave) FAIL("weave after the reset");
+                wr32(CTRL + 0x8018, 3); until([&] { return t->weave; }, COPY, "weave after the reset");
             } else {
                 aborts++;
                 // the old session's writes may go on until the board's reset
@@ -242,6 +311,7 @@ int main(int argc, char **argv) {
                 until([&] { return t->brd_rst; }, 20000, "board reset");
                 expect.clear(); fences.clear(); arm.epoch = (old + 1) & 0xFFF;
                 until([&] { return rd32(CTRL + 0x3C) == arm.epoch; }, 20000, "the cut session's epoch");
+                if (!t->weave || !(rd32(CTRL + 0x8018) & 2)) FAIL("weave lost with a new session");
             }
             continue;
         }
@@ -283,6 +353,7 @@ int main(int argc, char **argv) {
         }
         in_session = false; cmds += arm.cmds; total += taken;
     }
+    is_menu(now_lines, "after the sessions");
     // the CG ROM in the chip
     int cg_bad = 0;
     for (int k = 0; k < 2000; k++) clock1();
@@ -321,11 +392,35 @@ int main(int argc, char **argv) {
     // a swap between vblanks: the buffer changes, the count does not
     t->fb_shown = 0x3F400000; for (int k = 0; k < 500; k++) clock1();
     if (rd32(CTRL + 0x200C) != 0x3F400000 || rd32(CTRL + 0x2008) != 3) FAIL("display word after a swap %08X %08X", rd32(CTRL + 0x200C), rd32(CTRL + 0x2008));
+    // player 2: buttons and stick changing in the same clock, in quick runs, with the memory at times shut for
+    // longer than the bridge's queue lasts. Player 1's stick fills that queue. The last value of each must arrive
+    unsigned pad_n = 0; uint32_t last5 = t->joy1, last6 = t->joy1_l;
+    for (int r = 0; r < 300; r++) {
+        uint32_t a0 = rd32(CTRL + 0x2000); int keep = busy_pct;
+        if (rnd(3) == 0) busy_pct = 100;
+        uint32_t want5 = t->joy1, want6 = t->joy1_l;
+        for (int k = 1 + rnd(6); k > 0; k--) {
+            t->joy1 = want5 = want5 ^ (1u << rnd(12)); t->joy1_l = want6 = (want6 + 1 + rnd(0xFFFE)) & 0xFFFF;
+            if (busy_pct == 100) for (int j = 0; j < 20; j++) { t->joy0_l = (t->joy0_l + 1) & 0xFFFF; clock1(); }
+            for (int j = rnd(rnd(2) ? 4 : 200); j >= 0; j--) clock1();
+        }
+        busy_pct = keep; for (int k = 0; k < 4000; k++) clock1();
+        uint32_t a1 = rd32(CTRL + 0x2000);
+        for (uint32_t i = a0; i != a1; i++) {
+            uint64_t e = rd64(CTRL + 0x2800 + 8 * (i & 255));
+            if ((e >> 48) != (i & 0xFFFF)) FAIL("input event %u numbered %u", i, (unsigned)(e >> 48));
+            unsigned ty = e >> 44 & 15;
+            if (ty == 5) { last5 = (uint32_t)e; pad_n++; }
+            else if (ty == 6) { last6 = (uint32_t)e; pad_n++; }
+            else if (ty != 4) FAIL("input event of type %u", ty);
+        }
+        if (last5 != want5 || last6 != want6) FAIL("player 2: buttons %08X, expected %08X; stick %08X, expected %08X", last5, want5, last6, want6);
+    }
     if (cg_bad) FAIL("%d CG ROM words wrong in SDRAM", cg_bad);
     if (cgrom.empty()) FAIL("no CG ROM word copied");
     printf("%d sessions (%llu cut off, %llu resets, %llu stopped at an unknown command), %llu commands, %llu board writes, %zu CG ROM words, "
-           "%u commands at the ring's end, %llu status words, polls at most %llu clocks apart, %llu clocks; %d errors\n%s\n", sessions, (unsigned long long)aborts,
-           (unsigned long long)resets, (unsigned long long)stops, (unsigned long long)cmds, (unsigned long long)total, cgrom.size(), edge_n,
+           "%u commands at the ring's end, %u events of player 2's, %u copies of a program's OSD lines, %llu status words, polls at most %llu clocks apart, %llu clocks; %d errors\n%s\n", sessions, (unsigned long long)aborts,
+           (unsigned long long)resets, (unsigned long long)stops, (unsigned long long)cmds, (unsigned long long)total, cgrom.size(), edge_n, pad_n, copies,
            (unsigned long long)st_writes, (unsigned long long)max_poll, (unsigned long long)now, errors, errors ? "FAIL" : "PASS");
     return errors != 0;
 }

@@ -5,7 +5,8 @@
 // the board but a stream of writes (hw_*), a read port (hr_*) and the status words' inputs.
 //
 //   poll      a burst of 0x20-0x6F every POLL clocks, whatever else goes on: ring, epoch and tail,
-//             the OSD lines hidden, the options held
+//             the OSD lines hidden, the options held; then one beat of 0x8018, how HDMI shows interlaced pictures, or,
+//             after a new number in 0x60 [23:16], sixteen characters of a program's OSD lines (0x3000)
 //   ring      read ahead in bursts of up to 16 beats; commands run in order, one after the other
 //   writes    single 64-bit words, one request at a time in the order they are made, so a fence is
 //             in memory after everything before it, and a status word is one moment's values
@@ -19,7 +20,7 @@ module arm_host #(
     parameter logic [31:0] CTRL     = 32'h3100_0000,
     parameter logic [31:0] TAG      = 32'h544E_4850,        // "PHNT"
     parameter logic [15:0] LEVEL    = 16'd1,                // this core's interface
-    parameter logic [15:0] SHARED   = 16'd17,               // Pinedra's, its shared parts
+    parameter logic [15:0] SHARED   = 16'd22,               // Pinedra's, its shared parts (what is missing: docs/HOST_PORT.md)
     parameter logic [47:0] RELEASE  = 48'h0000_0001_0000,   // major, minor, patch
     parameter int          POLL     = 1024,                 // clocks
     parameter int          RST_CLKS = 64                    // brd_rst's length at least
@@ -69,9 +70,14 @@ module arm_host #(
     input  logic [24:0] ps2_mouse,
     input  logic [15:0] ps2_mouse_ext,
     input  logic [31:0] joy0, joy1,
-    input  logic [15:0] joy0_l, joy0_r,
+    input  logic [15:0] joy0_l, joy0_r, joy1_l,
     input  logic [63:0] status,
     output logic [15:0] osd_hide,       // status_menumask
+    output logic        weave,          // interlaced pictures on HDMI: both fields in one, 0x8018 bit 1
+    output logic        str_we,         // a character of a program's OSD lines, to osd_conf
+    output logic [9:0]  str_wa,
+    output logic [7:0]  str_wd,
+    output logic        ar_held, ar_full,   // the ARM holds option bit 7, Aspect ratio: 1 full screen
     output logic        opt_set,        // status_set, with opt_new as status_in[15:0]
     output logic [15:0] opt_new
 );
@@ -82,7 +88,7 @@ endfunction
 
 typedef enum logic [3:0] { M_STOP, M_BRD, M_BRD2, M_POLL, M_POLLW, M_INIT, M_SESS, M_SESS2, M_RUN } m_t;
 typedef enum logic [3:0] { C_OFF, C_HDR, C_PAR, C_EXEC, C_COPY, C_RD, C_RDW, C_RDP, C_H18, C_H38, C_BAD } c_t;
-typedef enum logic [1:0] { K_POLL, K_RING, K_DATA } k_t;
+typedef enum logic [2:0] { K_POLL, K_RING, K_DATA, K_WORD, K_LINES } k_t;
 m_t  m;
 c_t  c;
 wire run_m = m == M_RUN;
@@ -114,6 +120,9 @@ wire         s0_pend = s0_f || s0_now != s0_put;
 wire         s8_pend = s8_f || st_swaps != s8_put;
 // reads
 logic        pl_v;                      // the poll
+logic        gn_v;                      // 0x8018, or a group of the lines while ln_pend
+logic        ln_pend;                   // the lines are being copied
+logic [5:0]  ln_cnt;                    // the group of sixteen next, of 58
 logic        rf_v;                      // the ring's
 logic [31:0] rf_a;
 logic [4:0]  rf_n;                      // beats
@@ -143,7 +152,8 @@ wire         go_pw  = w_ok && !br_we && !s0_pend && !s8_pend && pw_v;
 wire         no_w   = !br_we && !s0_pend && !s8_pend && !pw_v;
 wire         go_cf  = free && no_w && tag_ok && !pl_v && run_m && cf_left != 0 && data_u <= 6'd16;
 wire         go_rf  = free && no_w && tag_ok && !pl_v && !go_cf && run_m && rf_v;
-wire         go_rd  = go_pl || go_cf || go_rf;
+wire         go_gn  = free && no_w && tag_ok && !pl_v && !go_cf && !go_rf && gn_v;
+wire         go_rd  = go_pl || go_cf || go_rf || go_gn;
 
 always_ff @(posedge clk) begin
     if (free) begin m_read <= 1'b0; m_write <= 1'b0; end
@@ -155,10 +165,10 @@ always_ff @(posedge clk) begin
     end
     if (go_rd) begin
         m_read <= 1'b1; {m_be_hi, m_be} <= 8'hFF;
-        m_addr  <= win(go_pl ? CTRL + 32'h20 : go_cf ? cf_a : rf_a);
-        m_burst <= go_pl ? 11'd20 : go_cf ? {5'd0, cf_n, 1'b0} : {5'd0, rf_n, 1'b0};
-        tq[tq_w].k  <= go_pl ? K_POLL : go_cf ? K_DATA : K_RING;
-        tq[tq_w].n  <= go_pl ? 5'd10 : go_cf ? cf_n : rf_n;
+        m_addr  <= win(go_pl ? CTRL + 32'h20 : go_cf ? cf_a : go_rf ? rf_a : ln_pend ? CTRL + 32'h3000 + {19'd0, ln_cnt, 7'd0} : CTRL + 32'h8018);
+        m_burst <= go_pl ? 11'd20 : go_cf ? {5'd0, cf_n, 1'b0} : go_rf ? {5'd0, rf_n, 1'b0} : ln_pend ? 11'd32 : 11'd2;
+        tq[tq_w].k  <= go_pl ? K_POLL : go_cf ? K_DATA : go_rf ? K_RING : ln_pend ? K_LINES : K_WORD;
+        tq[tq_w].n  <= go_pl ? 5'd10 : go_cf ? cf_n : go_rf ? rf_n : ln_pend ? 5'd16 : 5'd1;
         tq[tq_w].lo <= !go_pl && !go_cf && rf_lo;
         tq[tq_w].hi <= !go_pl && !go_cf && rf_hi;
         tq_w <= tq_w + 2'd1;
@@ -184,6 +194,7 @@ logic [31:0] p_base;
 logic [19:0] p_mask, p_tail;
 logic [11:0] p_epoch;
 logic [15:0] p_hide;
+logic [7:0]  p_num;
 logic [31:0] p_hold;
 logic        pl_done;
 always_ff @(posedge clk) begin
@@ -191,10 +202,12 @@ always_ff @(posedge clk) begin
     if (m_rvalid && th.k == K_POLL) case (rx_k)
         5'd0: begin p_base <= m_rdata; p_mask <= 20'(m_rdata_hi - 32'd1); end       // 0x20
         5'd2: {p_epoch, p_tail} <= m_rdata;                                         // 0x30
-        5'd8: p_hide <= (m_rdata_hi == 32'h4544_4948) ? m_rdata[15:0] : 16'd0;      // 0x60 "HIDE"
+        5'd8: {p_num, p_hide} <= (m_rdata_hi == 32'h4544_4948) ? m_rdata[23:0] : 24'd0;   // 0x60 "HIDE"
         5'd9: p_hold <= (m_rdata_hi == 32'h444C_4F48) ? m_rdata : 32'd0;            // 0x68 "HOLD"
         default: ;
     endcase
+    if (m_rvalid && th.k == K_WORD) weave <= m_rdata[1];
+    if (rst || (m == M_BRD && to_init)) weave <= 1'b0;
 end
 
 wire         flush = rst || m == M_BRD;
@@ -268,6 +281,9 @@ logic        bad;
 
 always_ff @(posedge clk) begin
     if (go_pl) pl_v <= 1'b0;
+    // (not once the next poll is out: ln_cnt changes with that poll's answer)
+    if (go_gn || go_pl || !run_m) gn_v <= 1'b0;
+    else if (pl_done) gn_v <= 1'b1;
     if (go_pw) pw_v <= 1'b0;
     tmr <= tmr + 16'd1;
     if (c_push) begin pw_v <= 1'b1; pw_a <= c_pa; pw_d <= c_pd; pw_be <= c_pbe; end
@@ -290,7 +306,8 @@ always_ff @(posedge clk) begin
         4'd3: begin pw_a <= CTRL + 32'h38; pw_d <= {32'hFFFF_FFFF, 32'd0}; end      // no epoch taken
         4'd4: begin pw_a <= CTRL + 32'h58; pw_d <= {16'd0, RELEASE}; end
         4'd5: begin pw_a <= CTRL + 32'hC0; pw_d <= {TAG, LEVEL, SHARED}; end
-        4'd6: begin pw_a <= CTRL + 32'h8010; pw_d <= {32'd3, 32'd0}; end            // the panel: off; 0x8014: features, docs/HOST_PORT.md
+        4'd6: begin pw_a <= CTRL + 32'h8018; pw_d <= 64'd0; end
+        4'd7: begin pw_a <= CTRL + 32'h8010; pw_d <= {32'd7, 32'd0}; end            // the panel: off; 0x8014: features, docs/HOST_PORT.md
         default: begin pw_a <= CTRL + 32'h10; pw_d <= {16'd0, LEVEL, TAG}; tmr <= 16'd0; cold <= 1'b0; m <= M_RUN; end
         endcase
     end
@@ -315,6 +332,21 @@ always_ff @(posedge clk) begin
         m <= M_BRD; to_init <= 1'b1; cold <= 1'b1; session <= 1'b0; brd_rst <= 1'b1; tmr <= 16'd0;
         pl_v <= 1'b0; pw_v <= 1'b0; osd_hide <= 16'd0; epoch <= 12'd0;
     end
+end
+
+// a program's OSD lines: 928 words from 0x3000, a character in each one's [7:0], over the menu text from
+// character 96 on. A number that is not 0 nor the one taken last starts the copy, or starts it again
+logic [7:0] ln_num;
+always_ff @(posedge clk) begin
+    str_we <= m_rvalid && th.k == K_LINES;
+    str_wa <= {ln_cnt + 6'd6, rx_k[3:0]};
+    str_wd <= m_rdata[7:0];
+    if (rx_last && th.k == K_LINES) begin
+        ln_cnt <= ln_cnt + 6'd1;
+        if (ln_cnt == 6'd57) ln_pend <= 1'b0;
+    end
+    if (run_m && pl_done && p_num != 8'd0 && p_num != ln_num) begin ln_num <= p_num; ln_cnt <= 6'd0; ln_pend <= 1'b1; end
+    if (rst) begin str_we <= 1'b0; ln_num <= 8'd0; ln_cnt <= 6'd0; ln_pend <= 1'b0; end
 end
 
 // ------------------------------------------------------------------------------------------
@@ -444,16 +476,27 @@ logic [3:0]  disp_d;                    // the count's change, then the display 
 logic        disp_on;                   // a display word has been written
 logic [31:0] fb_put;                    // its buffer: another one in front is a new word with the same count
 wire         disp_new = disp_d[3] || (disp_on && disp_d == 4'd0 && fb_shown != fb_put && !brd_rst);
-logic [31:0] j1;
+// player 2's buttons (type 5) and left stick (type 6). The bridge holds one event and says nothing of having
+// taken it: the next goes to it once this one's entry is written, so the last value of each always gets there
+logic [31:0] j1, j1_put;
+logic [15:0] l1, l1_put;
 logic [36:0] pad_ev;
+logic        pad_out, pad_in;           // an event on its way to the ring; its entry is written
+localparam logic [28:0] IN_RING = 29'((CTRL + 32'h2800) >> 3);
 always_ff @(posedge clk) begin
     vb_q <= vblank;
     disp_d <= {disp_d[2:0], vblank && !vb_q && !brd_rst};
     if (disp_d[2]) vbl_n <= vbl_n + 16'd1;
     if (disp_new) begin fb_put <= fb_shown; disp_on <= 1'b1; end
-    j1 <= joy1;
-    if (j1 != pad_ev[31:0]) pad_ev <= {!pad_ev[36], 4'd5, j1};
-    if (rst) begin vbl_n <= 16'd0; disp_d <= 4'd0; disp_on <= 1'b0; pad_ev <= {1'b0, 4'd5, 32'd0}; end
+    j1 <= joy1; l1 <= joy1_l;
+    pad_in <= go_br && br_addr[28:8] == IN_RING[28:8] && br_din[47:44] == pad_ev[35:32];
+    if (pad_in) pad_out <= 1'b0;
+    if (!pad_out) begin
+        if (j1 != j1_put) begin pad_out <= 1'b1; j1_put <= j1; pad_ev <= {!pad_ev[36], 4'd5, j1}; end
+        else if (l1 != l1_put) begin pad_out <= 1'b1; l1_put <= l1; pad_ev <= {!pad_ev[36], 4'd6, 16'd0, l1}; end
+    end
+    if (rst) begin vbl_n <= 16'd0; disp_d <= 4'd0; disp_on <= 1'b0; end
+    if (rst) begin pad_ev <= {1'b0, 4'd5, 32'd0}; pad_out <= 1'b0; pad_in <= 1'b0; j1_put <= 32'd0; l1_put <= 16'd0; end
 end
 input_bridge #(.CTRL(CTRL)) u_input (
     .clk, .rst(rst), .ps2_key, .ps2_mouse, .ps2_mouse_ext, .joy(joy0), .joy_l(joy0_l), .joy_r(joy0_r), .pad_ev,
@@ -465,6 +508,7 @@ input_bridge #(.CTRL(CTRL)) u_input (
 // an option held at another value is asked for once every 4,095 clocks until the option word has it
 logic [31:0] p_hold_q;
 wire  [15:0] hold_m = p_hold_q[31:16], hold_v = p_hold_q[15:0];
+assign ar_held = hold_m[7], ar_full = hold_v[7];
 logic [11:0] opt_gap;
 always_ff @(posedge clk) begin
     if (run_m && pl_done) p_hold_q <= p_hold;

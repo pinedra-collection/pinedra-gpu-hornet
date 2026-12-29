@@ -22,5 +22,8 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/hornet_cgload.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/pinedra/sync_fifo.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/pinedra/input_bridge.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/arm_host.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/osd_conf.sv
+# After sys/: the architecture of the scaler that is read last is the one built
+set_global_assignment -name VHDL_FILE rtl/mister/ascal_hornet.vhd
 set_global_assignment -name SDC_FILE KonamiHornet.sdc
 set_global_assignment -name SYSTEMVERILOG_FILE KonamiHornet.sv

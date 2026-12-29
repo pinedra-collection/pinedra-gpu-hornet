@@ -39,8 +39,8 @@ Shared words, with Pinedra's meaning:
 | 0x38 | core | Ring head, and the epoch taken |
 | 0x48 | ARM (daemon) | Picture position. Needed before a release, not for G3 |
 | 0x58 | core | Core version |
-| 0x60, 0x68 | ARM (daemon) | OSD lines hidden, OSD options held |
-| 0xC0 | core | Low word: interface level 17 in [15:0], this core's level in [31:16]. High word: the tag again |
+| 0x60, 0x68 | ARM (daemon) | OSD lines hidden, and in 0x60 [23:16] the number of a program's own lines; OSD options held. While 0x68 holds bit 7 it is the aspect ratio: 0 original, 1 full screen |
+| 0xC0 | core | Low word: interface level 22 in [15:0], this core's level in [31:16]. High word: the tag again |
 | 0x1000 | core | Fence word |
 | 0x1008 | ARM | Owner claim |
 | 0x2000, 0x2800 | core; ARM at its start | Input ring: count, then 256 events |
@@ -48,19 +48,20 @@ Shared words, with Pinedra's meaning:
 | 0x2010 | core | OSD options, `status[63:0]` |
 | 0x2018 | core | OSD pulsed lines. Bit 63 is "Quit to Pinedra Collection", bit 62 "Service Mode" |
 
-Interface level 17 is what the daemon asks for before it arms Quit. The core writes 0 to 0x60 and 0x68 when
+The daemon asks for interface level 17 before it arms Quit, and `pinedra_osd.py` for 22 before it writes a title's lines. Of the levels up to 22 this core does not have the pads 3 to 6 and the words 0x48, 0x70 and 0x78. The core writes 0 to 0x60 and 0x68 when
 it is loaded, not after a reset: the daemon writes them once a load.
 It ignores 0x00, 0x28, 0x50, 0x70, 0x78 and 0x30 bit 32: no bin heap, no host-binned frames, no variable refresh.
 
 The vblank counted at 0x2008 is the game's own (58.41 or 60.09 Hz), never HDMI's: it is the PPC's IRQ0.
 
-Words of this core. 0x3000 to 0x4CFF are not free: from Pinedra's interface level 22 a program's own OSD lines are there.
+Words of this core. 0x3000 to 0x4CFF are a program's own OSD lines, as Pinedra has them from interface level 22 ([`HOST_PORT.md`](HOST_PORT.md)).
 
 | Offset | Written by | Content |
 |---|---|---|
 | 0x8000 | core | [31:0] SHARC status as the PPC reads it at 0x780C0000 (`comm_sharc[0]` with `dsp_state`); [47:32] SHARC writes counted; [63:48] `COMM` writes executed. Both counts are 0 at a session's start |
 | 0x8008 | core | [15:0] Voodoo buffer swaps counted |
-| 0x8010 | ARM (low word) | A panel over both layers: bit 0 on, [27:3] its address, 8-aligned. 132 x 70 pixels, RGB565, 264 bytes a row, at left 372, top 8. Read once a frame, a line before the frame's first. The core writes 0 here, and 3 to the high word (0x8014), after a load and after a reset from the OSD or the HPS: bit 0 = it has the panel, bit 1 = Monitor Type 0 is 15 kHz |
+| 0x8010 | ARM (low word) | A panel over both layers: bit 0 on, [27:3] its address, 8-aligned. 132 x 70 pixels, RGB565, 264 bytes a row, at left 372, top 8. Read once a frame, a line before the frame's first. The core writes 0 here, and 7 to the high word (0x8014), after a load and after a reset from the OSD or the HPS: bit 0 = it has the panel, bit 1 = Monitor Type 0 is 15 kHz, bit 2 = it takes a program's OSD lines |
+| 0x8018 | ARM | Bit 1: an interlaced picture on HDMI is 0 Bob, 1 Weave. Bit 0 is not used. The core writes 0 after a load and after a reset from the OSD or the HPS; the ARM writes it again |
 
 0x8000 is one 64-bit write, on every change. After the ARM sends a `COMM` write, a status with an older `COMM` count
 is from before it: the emulated PPC's read waits for the count. The board's PPC never sees that gap, because its
@@ -164,6 +165,8 @@ read at 0x2010:
 - Monitor Type is one of them, 15 kHz as 0, the default, and 24 kHz as 1; the other way round in a core without bit 1 in 0x8014. The game reads it at
   power-on, so a change needs a reset. In MAME Gradius IV gives 512 x 192 and NBA Play By Play 600 x 236 at 15 kHz. Thrill Drive and Teraburst have no such
   mode: with 15 kHz chosen the core sends their 512 x 384 out interlaced, and their timing stays ([`HOST_PORT.md`](HOST_PORT.md)).
+- These are the places in the core's own menu. A program's own lines (`osd.txt`) replace that menu and take the bits from 25 up in their order, and the
+  program finds each by its name. The core itself reads bit 25, Monitor Type, which is therefore the first line.
 - Bits 25 to 61 are a game's, 62 is Service Mode. Bits 24:1 are Pinedra's (7:1 the daemon's analog video options) and bit 63 is Quit.
 
 ## On the FPGA side

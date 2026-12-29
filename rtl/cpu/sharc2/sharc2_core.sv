@@ -1701,12 +1701,20 @@ always_ff @(posedge clk) begin
         end
         if (x_hcommit && todo_n[OP_ACC]) begin x_acc <= c.a; x_acc[0].wdata <= st_d0; x_n <= c.n; x_cur <= 1'b0; end
         if (x_seq && !x_go) xph <= (first_op(todo_n) == 4'(OP_ACC)) ? XS_ACC : XS_STEP;
+        // what the request below or XS_ACC's would be of, taken whether or not one is made: the condition is
+        // the longest path of this clock, and xb_* count only while xb_req is up
+        if (!xb_req) begin
+            acc_t a;
+            a = xph == XS_ACC ? x_acc[x_cur] : c.a[0];
+            xb_we <= !acc_is_rd(a.kind); xb_addr <= a.addr;
+            xb_wdata <= xph == XS_ACC ? a.wdata[31:0] : st_d0[31:0];
+        end
         // an external access asks for the bus in the handler's clock, not in XS_ACC's, when XS_ACC
         // would ask at once (no access of X or the engine out, the engine idle)
         if (x_hcommit && x_seq && !x_go && first_op(todo_n) == 4'(OP_ACC) && !x_stall &&
             !is_dm1(c.a[0].addr) && !is_pm(c.a[0].addr) && c.a[0].addr >= 32'h100 &&
             !xb_req && !eb_req && !e_busy && !e_start) begin
-            xb_req <= 1'b1; xb_we <= !acc_is_rd(c.a[0].kind); xb_addr <= c.a[0].addr; xb_wdata <= st_d0[31:0];
+            xb_req <= 1'b1;
             xph <= XS_WAIT;
         end
         case (xph)
@@ -1715,7 +1723,7 @@ always_ff @(posedge clk) begin
             a = x_acc[x_cur];
             if (x_ext_req) begin
                 if (!xb_req && !eb_req && (!e_busy || x_pass)) begin   // after the last DMA quantum, as MAME orders them
-                    xb_req <= 1'b1; xb_we <= !acc_is_rd(a.kind); xb_addr <= a.addr; xb_wdata <= a.wdata[31:0];
+                    xb_req <= 1'b1;
                     xph <= XS_WAIT;
                 end
             end else xph <= XS_WAIT;

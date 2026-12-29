@@ -9,7 +9,7 @@ PowerPC 403 and its sound board did. The FPGA has the rest:
 | SHARC | the ADSP-21062 that does the game's geometry, a pipelined core at 51.2 MHz ([`docs/SHARC_V2.md`](docs/SHARC_V2.md)) | `rtl/cpu/` |
 | Rasteriser | the part of 3dfx's Voodoo 1 that the games use, at 64 MHz ([`docs/RASTER.md`](docs/RASTER.md)) | `rtl/raster/` |
 | Board | the shared RAM, the K037122 tilemap, the video timing and the picture | `rtl/board/` |
-| Memory, link | DDR3, SDRAM, and the reader of the command ring | `rtl/mister/` |
+| Memory, link | DDR3, SDRAM, the reader of the command ring, the OSD's text, and MiSTer's scaler with more registers | `rtl/mister/` |
 
 It does not draw with Pinedra GPU's rasteriser. What it shares with it is the way in: the control block, the command
 ring, fences, the input ring and the OSD's words, as `doc/CORE.md` has them, with a tag of its own, "PHNT".
@@ -32,11 +32,12 @@ fitter's seed 5; the project has 1. Unlike Pinedra GPU, this core is built on Mi
 fetches it, unmodified, from `Template_MiSTer` at a fixed commit.
 
 The device is about 92 % full, and timing depends on the seed. `build.sh` does not check it: read
-`output_files/KonamiHornet.sta.summary`. Of the present source seeds 1 to 4
-have been tried, and seed 3 (`./build.sh 3`) is the one released: it meets the SHARC's and the system's clock with
-0.664 and 0.682 ns left, and the HDMI clock with 0.028 at 100 degrees C. At -40 it misses that one by 0.029.
+`output_files/KonamiHornet.sta.summary`. Of the present source seeds 1
+and 2 have been tried, and both meet every clock at 100 and at -40 degrees C. Seed 2 (`./build.sh 2`) is the one released: the
+HDMI clock has 0.531 ns left, the system's 0.795 and the SHARC's 0.845, at the worse of the two.
 
 ## Benches
 
 `make -C sim` builds and runs the three that need no ROM data, with Verilator: `host_tb` (random command rings
 through `arm_host`), `ddr3_tb` and `sdram_tb` (random traffic, every word read is checked).
+`host_tb` needs the framework too, which `build.sh sys` fetches.

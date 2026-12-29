@@ -83,15 +83,41 @@ inputs. What the specification leaves open:
 | A command across the ring's end | read like any other, though the ARM never sends one: it fills to the end with `NOP`s |
 | 0x18, 0x38 | written when the reader has caught up with the tail and after each `FENCE` |
 | 0x8000 | the SHARC's write count is `st_dsp_wr`: `comm_sharc[0]` only, not the bank word; both counts are 0 at a session's start. Written before the epoch is acknowledged |
-| 0x60, 0x68 | cleared when the core is loaded, not by a reset: the daemon writes them once a load |
+| 0x60, 0x68 | cleared when the core is loaded, not by a reset: the daemon writes them once a load. While 0x68 holds bit 7 (Pinedra Collection's Aspect ratio) that bit is the aspect ratio, 0 original, 1 full screen, and status bits 122:121 do nothing |
 | 0x2008 | written just after each vblank starts, count and buffer, and again with the same count when a line of the frame first comes from another buffer. The game swaps after the vblank, so the word of the vblank itself names the buffer of the frame that ended, and the second one the buffer of the frame to come. After a reset the picture is black behind the tilemap until the first swap, whatever buffer the word names |
 | 0x2018 | the OSD's "Reset and close OSD" flips bit 0, "Service Mode" bit 62 |
 | 0x8010 | the panel, written by the ARM: bit 0 on, bits 27:3 the address (8-aligned) in 0x30000000 to 0x3FFFFFFF. 132 x 70 pixels, RGB565, 264 bytes a row, the top row first, shown at left 372, top 8 of the 512-wide picture in place of both layers, through the Voodoo's CLUT like the 3D picture. Read once a frame, a line before line 0. Cleared after a load and after the OSD's or the HPS's reset; the ARM writes the low word alone |
-| 0x8014 | what the core has, written with 0x8010's clearing: bit 0 the panel, bit 1 the OSD's Monitor Type with 15 kHz as 0. Now 3 |
+| 0x8014 | what the core has, written with 0x8010's clearing: bit 0 the panel, bit 1 the OSD's Monitor Type with 15 kHz as 0, bit 2 it takes a program's OSD lines (below). Now 7 |
+| 0x8018 | written by the ARM: bit 1, how HDMI shows an interlaced picture, 0 a field at a time (bob), 1 both fields in one (weave). Bit 0 is not used: a program may leave it at 1. Read after each poll, but not during a copy of a program's OSD lines (1 ms). 0 is written after a load and after the OSD's or the HPS's reset, not at a new session. It may change at any time: bob is right from the next picture, weave from the third (until then one field may be an older one) |
 | 0x2020-0x2037 | 0 (Pinedra's debug words) |
 | Addresses | 0x30000000 plus the low 28 bits, whatever the command says |
 
-The keyboard comes as key events only (`J` in CONF_STR, not `J1`); player 2's pad as type 5.
+The keyboard comes as key events only (`J` in CONF_STR, not `J1`); player 2's pad as type 5, its left stick as type 6
+([7:0] x, [15:8] y, [16] 0), one entry in the ring before the next is made, buttons first, so the last value of each arrives.
+
+### A program's own OSD lines
+
+As Pinedra GPU's cores take them from interface level 22 (its `doc/CORE.md`, section 6). MiSTer's main program reads
+the menu text again each time it draws the core's menu; `rtl/mister/osd_conf.sv` holds it, and characters 96 to 1,023 can be
+written. The first 96 are the core's: its name and "Quit to Pinedra Collection".
+
+The program writes its text from 0x3000 on, a character a 64-bit word ([7:0]), at most 927 and a 0 after the last, and then a
+number into 0x60 [23:16] that is neither 0 nor the one before, with the tag at 0x64 and the mask in [15:0] kept. The core copies
+all 928 words in groups of 16, one after each poll: about 1 ms. A new number starts the copy again; 0 changes nothing.
+
+- The text replaces everything `CONF_TAIL` in `KonamiHornet.sv` has: a program that wants Aspect ratio, Orientation or
+  Reset and close OSD in the menu puts them into its text.
+- Items Main does not draw (`J`, `jn`, `V`) are the text's last, and no item is empty: Main counts items to find the chosen line.
+- The lines stay through a reset and a new session, until the core is loaded again; 0x60 is cleared at a load only. After a
+  load the menu is the compiled one until the program writes.
+- The core itself uses status bits 0 (reset), 25 (Monitor Type), 67:66 (Orientation) and 122:121 (Aspect ratio, unless 0x68 holds bit 7), whatever the
+  text calls them.
+- 0xC0 says interface level 22, so Pinedra Collection's `pinedra_osd.py` puts a title's `osd.txt` here. It gives the lines the bits
+  from 25 up in the file's order, so the file's first line is `monitor = Monitor Type: 15KHz, 24KHz`; the other
+  lines come to other bits than the compiled ones, and the program takes them from `PND_OSD_MAP`. A program that writes its own text
+  chooses its bits, and may ask bit 2 of 0x8014 in place of the level.
+- Of the levels up to 22 the core does not have the pads 3 to 6 (level 20) and does not read or clear 0x48, 0x70 and 0x78
+  (the analog picture's position, a program's refresh).
 
 With 15 kHz chosen (status bit 25 at 0) and the raster in force the 24 kHz one, the core sends the picture out at 15.33 kHz
 interlaced: Thrill Drive and Teraburst, which have no 15 kHz mode, and any game from a load or a reset until it writes the

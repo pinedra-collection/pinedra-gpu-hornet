@@ -1,6 +1,9 @@
+sim/host_tb/hps_io.vlt
 rtl/pinedra/sync_fifo.sv
 rtl/pinedra/input_bridge.sv
 rtl/mister/arm_host.sv
+rtl/mister/osd_conf.sv
+sys/hps_io.sv
 rtl/mister/hornet_ddr3.sv
 rtl/mister/hornet_cgload.sv
 rtl/mister/sdram/sdram.sv
