@@ -33,8 +33,9 @@ fetches it, unmodified, from `Template_MiSTer` at a fixed commit.
 
 The device is about 92 % full, and timing depends on the seed. `build.sh` does not check it: read
 `output_files/KonamiHornet.sta.summary`. Of the present source seeds 1
-and 2 have been tried, and both meet every clock at 100 and at -40 degrees C. Seed 2 (`./build.sh 2`) is the one released: the
-HDMI clock has 0.531 ns left, the system's 0.795 and the SHARC's 0.845, at the worse of the two.
+and 2 have been tried, and neither meets everything. Seed 2 (`./build.sh 2`) is the one released: it meets every setup
+check at 100 and at -40 degrees C, and misses hold by 0.033 and 0.059 ns at the write address of one of the
+rasteriser's memories. Seed 1 misses the SHARC's clock by 0.229 ns.
 
 ## Benches
 

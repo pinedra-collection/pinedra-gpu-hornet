@@ -152,7 +152,8 @@ wire         go_pw  = w_ok && !br_we && !s0_pend && !s8_pend && pw_v;
 wire         no_w   = !br_we && !s0_pend && !s8_pend && !pw_v;
 wire         go_cf  = free && no_w && tag_ok && !pl_v && run_m && cf_left != 0 && data_u <= 6'd16;
 wire         go_rf  = free && no_w && tag_ok && !pl_v && !go_cf && run_m && rf_v;
-wire         go_gn  = free && no_w && tag_ok && !pl_v && !go_cf && !go_rf && gn_v;
+// only while running: M_STOP has to see every read in tq_n, as the port drops what it has when the reset comes
+wire         go_gn  = free && no_w && tag_ok && !pl_v && !go_cf && !go_rf && run_m && gn_v;
 wire         go_rd  = go_pl || go_cf || go_rf || go_gn;
 
 always_ff @(posedge clk) begin

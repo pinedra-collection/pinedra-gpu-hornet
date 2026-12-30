@@ -52,6 +52,9 @@ wire [2:0][10:0] m_burst;
 wire [2:0][3:0]  m_be, m_be_hi;
 wire [31:0]      m_rdata, m_rdata_hi;
 wire             idle, cg_ready;
+// the reset reaches the port and the memories a clock after brd_rst, as in KonamiHornet.sv
+logic            board_reset;
+always_ff @(posedge clk) board_reset <= brd_rst || rst;
 wire             hw_cg = hw_sel == 3'd5;
 wire             host_ready = hw_cg ? cg_ready : hw_ready;
 assign hw_take = hw_valid && host_ready;
@@ -87,14 +90,14 @@ hps_io #(.CONF_STR("Test;;")) hps (.clk_sys(clk), .HPS_BUS, .EXT_BUS(ext_bus), .
 // the other masters: 64-beat reads, one after the other
 logic [11:0] ta;
 always_ff @(posedge clk) if (rst) ta <= '0; else if (m_waitn[0]) ta <= ta + 12'd1;
-assign m_read[0] = traffic && !brd_rst; assign m_addr[0] = 32'h3F40_0000 + {11'd0, ta, 9'd0};
+assign m_read[0] = traffic && !board_reset; assign m_addr[0] = 32'h3F40_0000 + {11'd0, ta, 9'd0};
 assign m_burst[0] = 11'd128;
 assign {m_read[2], m_write[2], m_write[0]} = '0;
 assign {m_addr[2], m_burst[2]} = '0;
 assign {m_be[2], m_be[0], m_be_hi[2], m_be_hi[0]} = '0;
 assign {m_wdata[2], m_wdata[0], m_wdata_hi[2], m_wdata_hi[0]} = '0;
 hornet_ddr3 #(.N(3), .WIDE(3'b111), .PRI(-1)) ddr3 (
-    .clk, .reset(rst), .drain(brd_rst), .idle,
+    .clk, .reset(rst), .drain(board_reset), .idle,
     .m_read, .m_write, .m_addr, .m_burst, .m_be, .m_wdata, .m_waitn, .m_rvalid, .m_rready(3'b111), .m_rdata,
     .m_be_hi, .m_wdata_hi, .m_rdata_hi,
     .DDRAM_BUSY, .DDRAM_BURSTCNT, .DDRAM_ADDR, .DDRAM_DOUT, .DDRAM_DOUT_READY, .DDRAM_RD,
@@ -110,7 +113,7 @@ wire [15:0] SDRAM_DQ;
 wire [12:0] SDRAM_A;
 wire [1:0]  SDRAM_BA;
 wire        SDRAM_nCS, SDRAM_nWE, SDRAM_nRAS, SDRAM_nCAS, SDRAM_CLK;
-hornet_sdram sdram (.clk, .clk_mem(clk), .init(rst), .reset(rst), .flush(brd_rst),
+hornet_sdram sdram (.clk, .clk_mem(clk), .init(rst), .reset(rst), .flush(board_reset),
     .SDRAM_A, .SDRAM_DQ, .SDRAM_DQML(), .SDRAM_DQMH(), .SDRAM_BA, .SDRAM_nCS, .SDRAM_nWE, .SDRAM_nRAS, .SDRAM_nCAS,
     .SDRAM_CLK, .SDRAM_CKE(),
     .a_req(1'b0), .a_addr(19'd0), .a_be(4'd0), .a_wdata(32'd0), .a_ack(),
