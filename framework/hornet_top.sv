@@ -346,6 +346,13 @@ module hornet_top #(
     wire        hw_cg = hw_sel == 3'd5;     // the CG ROM, to SDRAM
     assign hw_ready = hw_cg ? cg_ready : brd_hw_ready;
 
+    logic [191:0] st_late;
+    logic [2:0]  vid_late;
+    logic [9:0]  vid_late_line;
+    logic [13:0] vid_ready_k, vid_ready_v;
+    logic        vid_ready, vid_checked, w_late, h_late;
+    late_count u_late (.clk, .clr(board_reset), .late(vid_late), .late_line(vid_late_line), .f1(vid_f1), .ready(vid_ready),
+        .checked(vid_checked), .ready_k(vid_ready_k), .ready_v(vid_ready_v), .w_late, .h_late, .a_late(underrun), .w(st_late));
     logic        pos_set, hwait, underrun;
     logic [31:0] pos, st_stall;
     logic [15:0] st_under;
@@ -362,7 +369,7 @@ module hornet_top #(
         .st_comm, .st_dsp_wr, .st_swaps, .vblank,
         .fb_shown(32'h3F40_0000 + {6'h0, v_shown}),
         .ps2_key(key), .ps2_mouse(mouse), .ps2_mouse_ext(mouse_ext), .joy0(pad), .joy1(32'd0),
-        .joy0_l(stick_l), .joy0_r(stick_r), .joy1_l(16'd0), .pads(pad_ev), .st_port({16'd0, st_under, st_stall}),
+        .joy0_l(stick_l), .joy0_r(stick_r), .joy1_l(16'd0), .pads(pad_ev), .st_port({16'd0, st_under, st_stall}), .st_late,
         .st_wait({wait_max != 24'd0, 1'b1}), .pos_set, .pos, .wait_max, .scan_cfg, .area, .status(opt[63:0]),
         .osd_hide, .weave, .str_we, .str_wa, .str_wd, .ar_held, .ar_full, .opt_set, .opt_new
     );
@@ -384,8 +391,9 @@ module hornet_top #(
         .b_req, .b_we, .b_addr, .b_wdata, .b_left, .b_ack, .b_rdata,
         .c_req, .c_addr, .c_ack, .c_rdata,
         .s_read(bs_read), .s_addr(bs_addr), .s_burst(bs_burst), .s_waitn(bs_waitn), .s_rvalid(bs_rvalid), .s_rdata(bs_rdata), .s_rdata_hi(bs_rdata_hi),
-        .vid_ce, .vid_de(), .vid_x(), .vid_y(), .vid_r, .vid_g, .vid_b,
+        .border(opt[77]), .vid_ce, .vid_de(), .vid_x(), .vid_y(), .vid_r, .vid_g, .vid_b,
         .vid_hb, .vid_vb, .vid_hs, .vid_vs, .vid_f1, .opt15(!opt[25]), .vid_overrun(),
+        .vid_late, .vid_late_line, .vid_ready, .vid_checked, .vid_ready_k, .vid_ready_v,
         .v_fbw_read(bm_read[0]),  .v_fbw_write(bm_write[0]),  .v_fbw_waitn(bm_waitn[0]),
         .v_fbcw_read(bm_read[1]), .v_fbcw_write(bm_write[1]), .v_fbcw_waitn(bm_waitn[1]),
         .v_fbaw_read(bm_read[2]), .v_fbaw_write(bm_write[2]), .v_fbaw_waitn(bm_waitn[2]),
@@ -556,7 +564,9 @@ module hornet_top #(
     logic [27:0] v_addr;
     logic [7:0]  v_bcnt;
     logic [127:0] v_dout;
-    logic [10:0] want;
+    logic [10:0] want, sn;
+    logic [1:0]  sk;
+    logic        st_go;
     logic [4:0]  lb_we;
     logic [7:0]  lb_wa;
     logic [191:0] lb_wd;
@@ -580,10 +590,10 @@ module hornet_top #(
         .p_rd(u0_rd), .p_we(u0_we), .p_addr(u0_addr), .p_bcnt(u0_bcnt), .p_busy(u0_busy));
     pic_writer u_pic (.clk, .rst(sys_reset), .vrst(board_reset), .ce(vid_ce), .de(vid_de), .vs(vid_vs), .f1(vid_f1),
         .rgb({vid_r, vid_g, vid_b}), .weave, .out_w(g_pw[11:0]), .out_h(g_ph), .taken(f_base[22:21]), .vbl,
-        .fb_base, .fb_w, .fb_h, .shown, .fresh, .a_take(sc_soon || (use_scan && !sc_run)), .a_buf, .a_w, .a_h, .a_have,
+        .fb_base, .fb_w, .fb_h, .shown, .fresh, .late(w_late), .a_use(use_scan), .a_take(sc_soon || (use_scan && !sc_run)), .a_buf, .a_w, .a_h, .a_have,
         .mclk(clk_user), .mrst(g0_rst), .m_req(w_req), .m_gnt(w_gnt), .m_we(w_we), .m_addr(w_addr), .m_bcnt(w_bcnt),
         .m_din(w_din), .m_busy(w_busy), .m_last(w_last));
-    vid_fetch u_fetch (.clk(clk_user), .rst(g0_rst), .f_base, .f_stride, .f_w, .f_h, .fl, .want, .wt,
+    vid_fetch u_fetch (.clk(clk_user), .rst(g0_rst), .f_base, .f_stride, .f_w, .f_h, .fl, .want, .wt, .sn, .sk, .st_go, .late(h_late),
         .m_rd(v_rd), .m_addr(v_addr), .m_bcnt(v_bcnt), .m_busy(v_busy), .m_dout(v_dout), .m_dout_ready(v_dr),
         .lb_we, .lb_wa, .lb_wd, .lb_off);
 
@@ -617,7 +627,7 @@ module hornet_top #(
     end
     vid_scale u_scale (.clk(clk_hdmi), .rst(prst), .t_hact, .t_hfp, .t_hs, .t_hbp, .t_vact, .t_vfp, .t_vs, .t_vbp,
         .f_w, .g_x0, .g_pw, .g_y0, .g_ph, .g_hmode, .g_vmode,
-        .g_hstep, .g_vstep, .black(~shown), .fwait(hwait), .fl, .want, .wt,
+        .g_hstep, .g_vstep, .black(~shown), .fwait(hwait), .fl, .want, .wt, .sn, .sk, .st(st_go),
         .wclk(clk_user), .lb_we, .lb_wa, .lb_wd, .lb_off, .tclk(clk), .t_we, .t_wa, .t_wd,
         .rgb(s_rgb), .rgb_m(s_rgb_m), .hs(s_hs), .vs(s_vs), .de(s_de), .de_e(s_de_e), .vs_e(s_vs_e), .vbl);
     // The shadow mask (section 24.5): the scaler's picture masked, three pixels later, into the

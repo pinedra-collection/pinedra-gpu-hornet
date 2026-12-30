@@ -10,7 +10,8 @@
 //               changes after the odd field. Without (bob) a field is a picture: rows 2n and 2n + 1, the odd field's a
 //               row lower, 2n + 1 and 2n + 2, and its first line row 0 as well
 //   finished    at the vertical sync the buffer's header is written, and once that is in memory the buffer is the
-//               one to show. The next one to write is neither that nor the one either output has taken (`taken`, `a_buf`)
+//               one to show. The next one to write is neither that nor the one either output has taken (`taken`, `a_buf`).
+//               The first buffer comes before the others, so that MiSTer's screenshots are of a late picture
 //
 // A buffer: the header in the first 16 of 2,048 bytes, then a row every 2,048. MiSTer's main program takes its
 // screenshots from the first buffer, by this header (its scaler.cpp): 01 01, then in 16 bits, high byte first, the
@@ -36,6 +37,8 @@ module pic_writer #(
     output logic [11:0]  fb_w, fb_h,
     output logic         shown,          // the output has taken one
     output logic         fresh,          // pulse: a picture is finished
+    output logic         late,           // pulse: a line came while the one before was still being written: it is lost
+    input  logic         a_use,          // the scanout is shown; else it holds no buffer, and `a_take` is 0
     input  logic         a_take,         // pulse: the scanout takes the picture finished last
     output logic [1:0]   a_buf,
     output logic [11:0]  a_w, a_h,
@@ -102,6 +105,7 @@ endfunction
 
 always_ff @(posedge clk) begin
     w_go <= 1'b0;
+    late <= ce && eol && !idle && ln < 12'd500 && !rst && !vrst;
     if (ce) begin
         vs_q <= vs;
         if (push) begin
@@ -166,7 +170,7 @@ always_ff @(posedge clk) begin
     end
     // the next buffer, once `taken` shows what the output took in the clock fb_base changed
     if (nx != 2'd0) nx <= {nx[0], 1'b0};
-    if (nx[1]) buf_w <= other(buf_w, taken, a_buf);
+    if (nx[1]) buf_w <= other(buf_w, taken, a_use ? a_buf : taken);
     fresh <= nx[0];
     if (a_take && have) begin a_buf <= fb_base[22:21]; a_w <= fb_w; a_h <= fb_h; a_have <= 1'b1; end
 

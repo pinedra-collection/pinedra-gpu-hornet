@@ -121,7 +121,7 @@ all 928 words in groups of 16, one after each poll: about 1 ms. A new number sta
 
 ### On Pinedra's framework (revision `HornetPF`)
 
-Bit 3 of 0x8014 is set (the word is 15). Everything above holds, and these words are added, as Pinedra GPU's `doc/CORE.md` has them:
+Bit 3 of 0x8014 is set, and bit 4 with the counts at 0x8020 (15 in beta 20261230-2), and bit 5 with the white border (the word is 63). Everything above holds, and these words are added, as Pinedra GPU's `doc/CORE.md` has them:
 
 | | |
 |---|---|
@@ -132,7 +132,23 @@ Bit 3 of 0x8014 is set (the word is 15). Everything above holds, and these words
 | 0x8018 | [15] with [12:8]: the visible area, 100 % less so many hundredths (20 at most), in place of option bits 24:20 |
 | 0x2008 | [17] is 1, HDMI can wait; [18] it is asked to. [16] stays 0, the count is the game's vblank whatever "VSync follows" says |
 | 0x2010 | bits 24:1 are Pinedra's Video page |
+| option bit 77 | "Sinden border", with bit 5 of 0x8014: a white border for a Sinden light gun's camera, 16 pixels of the game's at the sides and at the bottom, 8 lines at the top, 4 black ones inside it. It covers the picture's outermost pixels, on HDMI and on the analog output. The core reads the bit itself; no control word has it. Its menu has no line for it: a light gun game's text puts `O[77],Sinden border,Off,On;`. The bit is HNG64's too |
 | 0x2800 | pads 1 to 6 with both sticks, types 3 to 14 |
+
+#### Lines that were late: 0x8020 to 0x8037
+
+With bit 4 of 0x8014. Counted since the board's last reset: a load, the OSD's or the HPS's reset, a new session. Written as they stand before
+the session's epoch is acknowledged (0, and 65,535 for the least clocks), then a word a millisecond in turn, so a value is 3 ms old at most. The counts
+stop at 65,535.
+
+| | |
+|---|---|
+| 0x8020 | [15:0] lines of the K037122's layer, [31:16] rows of the Voodoo's picture, [47:32] rows of the panel, whose Voodoo row was there: not finished when their line began to be shown. [63:48] lines lost by the picture writer: the one before was still being written |
+| 0x8028 | [15:0] lines on HDMI, one of whose lines of the stored picture was not whole in the line memories at its first pixel. [31:16] the analog scanout's, as in 0x40. [47:32] pictures (fields when interlaced) checked for the first three, modulo 65,536: a 0 there means that the other zeros say nothing. [57:48] the raster's line of the last late K037122 line, [58] of the odd field |
+| 0x8030 | [15:0] the least clocks (64 MHz) that a line of the K037122's was finished before it was shown, [31:16] the same of the Voodoo's row with the panel's; 0 with one late, 65,535 with none seen |
+
+The first three are not checked from a change of the raster to the second picture after it. A K037122 line can be ready three lines ahead, a Voodoo row one.
+A late line shows what its buffer had. When the K037122's layer is more than 15 lines behind, it stays away until the next picture.
 
 0x48, 0x50, 0x70 and 0x78 are cleared when the core is loaded, 0x8018 as above. Status bits 122:121 mean full screen at 1 and 4:3 else.
 

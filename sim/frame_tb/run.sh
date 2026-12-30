@@ -12,7 +12,7 @@ if [ "$1" = top ]; then
     F="$(grep SYSTEMVERILOG framework/files.qip | sed 's/.* //') sim/frame_tb/stubs.sv sim/frame_tb/tb_top.sv"
     verilator --binary --timing -O3 -fno-dfg -j 6 -CFLAGS -O2 -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN -Wno-TIMESCALEMOD -Irtl/cpu/sharc2 -Irtl/raster -I. \
         --top-module tb_top -Mdir $O $F > $O/build.log 2>&1 || { grep -E '%Error|error' $O/build.log; exit 1; }
-    shift; for p in 0 1 2 3 4 5; do $O/Vtb_top +part=$p "$@" > $O/part$p.log 2>&1 & done; wait; grep -hv '^- V' $O/part?.log | cut -c1-900; exit
+    shift; for p in ${PARTS:-0 1 2 3 4 5 6}; do $O/Vtb_top +part=$p "$@" > $O/part$p.log 2>&1 & done; wait; grep -hv '^- V' $O/part?.log | cut -c1-900; exit
 fi
 O=obj_verilator/frame_tb; mkdir -p $O
 F="framework/dc_ram.sv framework/mem_guard.sv framework/vid_geom.sv framework/vid_fetch.sv framework/vid_scale.sv framework/vid_meter.sv framework/scanout.sv framework/scan_port.sv rtl/mister/pic_writer.sv sim/frame_tb/tb_frame.sv"

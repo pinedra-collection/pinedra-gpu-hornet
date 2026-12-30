@@ -39,6 +39,7 @@ module hornet_video (
     input  logic [9:0]  hpix,           // pixel within the line, and clock within the pixel
     input  logic [2:0]  pph,
     input  logic [9:0]  vpos,
+    input  logic        border,         // the white border for a light gun's camera
     input  logic [11:0] vtotal,
 
     // K037122 registers (k037122.cpp: 0x20 scroll, 0x24 incyx/incyy, 0x28 incxx/incxy,
@@ -88,7 +89,14 @@ module hornet_video (
     output logic [7:0]  vid_r, vid_g, vid_b,
     output logic        vid_hb, vid_vb, // blanking: outside the visible window
     output logic        vid_hs, vid_vs,
-    output logic        overrun         // pulse: the line being built was not finished in time
+    output logic        overrun,        // pulse: the line being built was not finished in time
+
+    // lines checked as they begin to be shown, each against what was built for it (late_count.sv)
+    output logic [2:0]  late,           // pulses: the K037122's line, the Voodoo's row, the panel's was not there
+    output logic [9:0]  late_line,      // ... which line
+    output logic        ready,          // pulse: a line was checked; how long ago, in clocks, each was finished (0: not)
+    output logic [13:0] ready_k, ready_v,
+    output logic        checked         // pulse: a frame begins whose lines are checked
 );
 
 localparam logic [27:0] FB_BASE = 28'hF40_0000;     // vraster's
@@ -300,8 +308,9 @@ always_ff @(posedge clk) begin
                 s_addr <= PAN_CTL; s_burst <= 11'd2; vf_ctl <= 1'b1;
                 vf <= VF_REQ;
             end
-        end else begin
-            case (vf)
+        end
+        // (in a line's first clock too: a row still under way must not lose a beat, or it never ends)
+        case (vf)
             VF_ZERO: begin
                 vb_we <= 1'b1; vb_wa <= {vf_bank, vf_w[8:1]}; vb_wd <= 64'h0;
                 vf_w <= vf_w + 9'd2;
@@ -336,8 +345,7 @@ always_ff @(posedge clk) begin
                 end
             end
             default: ;
-            endcase
-        end
+        endcase
 
         // ------------------------------------------------ K037122 rows, ahead of the display
         if (xi_n != 10'd0) begin
@@ -404,6 +412,61 @@ always_ff @(posedge clk) begin
 end
 
 // ------------------------------------------------------------------------------------------
+// Was each line there when it was first shown? What is finished is kept by the bank it is in: the line's number and the
+// clock. Not checked: from a change of the raster to the second frame after it, as the lines ahead were built for the old one.
+// ------------------------------------------------------------------------------------------
+
+wire         k_done = kf == KF_END;
+wire         vz_done = vf == VF_ZERO && vf_w[8:1] == row_last;
+wire         vd_last = vf == VF_DATA && s_rvalid && !vf_ctl && vf_w[8:1] == vf_last;
+wire         v_done = vz_done || (vd_last && !vf_pan && vf_last == row_last);
+wire         p_done = vd_last && vf_pan;
+logic [13:0] now;
+logic [3:0]  k_ok;
+logic [9:0]  k_ln [4];
+logic [13:0] k_at [4];
+logic [1:0]  v_ok, p_due;
+logic [9:0]  v_ln [2];                  // the line each bank's row is for
+logic [13:0] v_at [2];
+logic [42:0] geom;
+logic [1:0]  settle;
+logic        c1, c1_k, c1_v, c1_p;
+logic [13:0] c1_ka, c1_va;
+always_ff @(posedge clk) begin
+    now  <= now + 14'd1;
+    geom <= {il, v_yoffs, v_height, v_width, il ? 12'd0 : vtotal};
+    // what is shown, a clock after its line began
+    c1   <= line_start && vpos_vis && settle == 2'd0;
+    if (line_start) begin
+        late_line <= vpos;
+        c1_k  <= k_ok[vpos[1:0]] && k_ln[vpos[1:0]] == vpos;
+        c1_v  <= v_ok[vpos[0]] && v_ln[vpos[0]] == vpos;
+        c1_p  <= !p_due[vpos[0]];
+        c1_ka <= now - k_at[vpos[1:0]];
+        c1_va <= now - v_at[vpos[0]];
+        k_ok[vpos[1:0]] <= 1'b0; v_ok[vpos[0]] <= 1'b0;
+        p_due[vpos[0]] <= 1'b0;
+        if (next_vis && vf == VF_IDLE) begin v_ln[next_line[0]] <= next_line; v_ok[next_line[0]] <= 1'b0; end
+        if (vpos == 10'd0 && settle != 2'd0) settle <= settle - 2'd1;
+    end
+    checked <= line_start && vpos == 10'd0 && settle <= 2'd1;
+    // finished (after the check: a line that ends as it begins to be shown is late)
+    if (k_done) begin k_ok[b_bank] <= 1'b1; k_ln[b_bank] <= b_line; k_at[b_bank] <= now; end
+    if (v_done) begin v_ok[vf_bank] <= 1'b1; p_due[vf_bank] <= pan_row; end
+    if (p_done) p_due[vf_bank] <= 1'b0;
+    if (v_done || p_done) v_at[vf_bank] <= now;
+    late    <= c1 ? {c1_v && !c1_p, !c1_v, !c1_k} : 3'd0;
+    ready   <= c1;
+    ready_k <= c1_k ? c1_ka : 14'd0;
+    ready_v <= c1_v && c1_p ? c1_va : 14'd0;
+    if (geom != {il, v_yoffs, v_height, v_width, il ? 12'd0 : vtotal}) settle <= 2'd2;
+    if (reset) begin
+        now <= 14'd0; k_ok <= 4'd0; v_ok <= 2'd0; p_due <= 2'd0; settle <= 2'd2; c1 <= 1'b0;
+        late <= 3'd0; ready <= 1'b0; checked <= 1'b0;
+    end
+end
+
+// ------------------------------------------------------------------------------------------
 // Output
 // ------------------------------------------------------------------------------------------
 
@@ -432,6 +495,23 @@ hornet_sdpram #(.AW(9), .DW(18), .BW(9)) u_kxbuf (.clk,
 always_ff @(posedge clk) kx_sel <= ox[9];
 assign kb_q = kx_sel ? kx_q[16:0] : kb_q24[16:0];
 
+// The border covers the picture's own outermost 16 pixels, with 4 black ones inside it, so that nothing bright in the game touches it. 8 lines at
+// the top, where the scores are. A field has half as many lines
+localparam logic [9:0] BW = 10'd16;
+logic [9:0] bt, bb, bk, wx0, wx1, wy0, wy1, kx0, kx1, ky0, ky1;
+logic       b_white, b_black;
+always_ff @(posedge clk) begin
+    bb  <= il ? BW >> 1 : BW;
+    bt  <= il ? 10'd4 : 10'd8;
+    bk  <= il ? 10'd2 : 10'd4;
+    wx0 <= v_xoffs + BW;  wx1 <= v_xoffs + v_width - BW;
+    wy0 <= v_yoffs + bt;  wy1 <= v_yoffs + v_height - bb;
+    kx0 <= wx0 + 10'd4;   kx1 <= wx1 - 10'd4;
+    ky0 <= wy0 + bk;      ky1 <= wy1 - bk;
+    b_white <= border && (hpos < wx0 || hpos >= wx1 || vpos < wy0 || vpos >= wy1);
+    b_black <= border && (hpos < kx0 || hpos >= kx1 || vpos < ky0 || vpos >= ky1);
+end
+
 always_ff @(posedge clk) begin
     vid_ce <= pph == 3'd1;
     if (pph == 3'd1) begin
@@ -442,7 +522,8 @@ always_ff @(posedge clk) begin
         vid_vs <= vs_now;
         vid_x <= ox;
         vid_y <= vpos - v_yoffs;
-        if (kb_q[16] && !(pan_x && pan_l[vpos[0]])) begin
+        if (b_white || b_black) {vid_r, vid_g, vid_b} <= {24{b_white}};
+        else if (kb_q[16] && !(pan_x && pan_l[vpos[0]])) begin
             // K037122 palette word: blue 15-11, red 10-6, green 5-0 (pal5bit / pal6bit)
             vid_r <= {kb_q[10:6], kb_q[10:8]};
             vid_g <= {kb_q[5:0], kb_q[5:4]};

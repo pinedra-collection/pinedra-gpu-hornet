@@ -38,7 +38,9 @@ logic [2:0]   blk;
 logic [6:0]   n;                        // words
 logic [2:0]   d_s, q_s;
 logic         act_m;                    // the port's side: a burst is under way
-logic [4:0]   wa;
+logic [4:0]   wa, wa1;
+logic         w1;                       // a beat, a clock later: straight from the HPS it came too early for the memory (hold)
+logic [127:0] d1;
 
 logic         act, go;
 logic [6:0]   left;
@@ -51,7 +53,7 @@ logic         full;
 assign idle   = !act && d_s[2] == q_t;
 assign s_busy = !idle;
 
-lut_ram #(.AW(5), .DW(128)) u_mem (.wclk(mclk), .we(m_dout_ready && act_m), .wa, .wd(m_dout), .ra, .q(mq));
+lut_ram #(.AW(5), .DW(128)) u_mem (.wclk(mclk), .we(w1), .wa(wa1), .wd(d1), .ra, .q(mq));
 
 always_ff @(posedge clk) begin
     d_s <= {d_s[1:0], d_t};
@@ -89,6 +91,7 @@ end
 logic [7:0]   owed;
 always_ff @(posedge mclk) begin
     q_s <= {q_s[1:0], q_t};
+    w1 <= m_dout_ready && act_m; wa1 <= wa; d1 <= m_dout;
     if (!act_m) begin
         if (q_s[2] != d_t) begin
             act_m <= 1'b1; m_rd <= 1'b1; wa <= 5'd0;

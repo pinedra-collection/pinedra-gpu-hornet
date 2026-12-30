@@ -88,6 +88,7 @@ module hornet_board #(
     input  logic [31:0] s_rdata_hi,
 
     // picture: videoDimensions' size, a pixel every 4 clocks (25 kHz lines) or 5 (15.75 kHz)
+    input  logic        border,         // hornet_video's
     output logic        vid_ce,
     output logic        vid_de,
     output logic [9:0]  vid_x, vid_y,
@@ -96,6 +97,10 @@ module hornet_board #(
     output logic        vid_f1,         // interlaced: 1 in the field of the odd lines
     input  logic        opt15,          // a 24 kHz raster goes out at 15 kHz, interlaced
     output logic        vid_overrun,
+    output logic [2:0]  vid_late,       // hornet_video's check of the lines it shows
+    output logic [9:0]  vid_late_line,
+    output logic        vid_ready, vid_checked,
+    output logic [13:0] vid_ready_k, vid_ready_v,
 
     // Voodoo memory masters (vraster's Avalon ports)
     output logic        v_fbw_read, v_fbw_write, v_fbcw_read, v_fbcw_write, v_fbaw_read, v_fbaw_write,
@@ -737,7 +742,7 @@ hornet_video video (
     .clk, .reset,
     .run, .il, .fld(o_fld),
     .line_0(il ? o_lclk == 16'd0 : lclk == 16'd0), .hpix(il ? o_hpix : hpix), .pph(il ? o_pph : pph),
-    .vpos(il ? o_vpos : vpos), .vtotal(il ? (o_fld ? 12'd262 : 12'd263) : vtotal),
+    .border, .vpos(il ? o_vpos : vpos), .vtotal(il ? (o_fld ? 12'd262 : 12'd263) : vtotal),
     .k_scroll(k037122_reg[8]), .k_incy(k037122_reg[9]), .k_incx(k037122_reg[10]),
     .k_ctl(k037122_reg[12]), .k_ctl2(k037122_reg[13]),
     .k_raddr(kv_addr), .k_rdata(kv_q),
@@ -748,7 +753,8 @@ hornet_video video (
     .hs_start(il ? 10'd730 : hs_start), .vs_now(il ? o_vs : {2'b0, vpos} >= vs_start),
     .clut_we, .clut_idx, .clut_data,
     .vid_ce, .vid_de, .vid_x, .vid_y, .vid_r, .vid_g, .vid_b, .vid_hb, .vid_vb, .vid_hs, .vid_vs,
-    .overrun(vid_overrun)
+    .overrun(vid_overrun), .late(vid_late), .late_line(vid_late_line), .ready(vid_ready), .ready_k(vid_ready_k),
+    .ready_v(vid_ready_v), .checked(vid_checked)
 );
 
 // ------------------------------------------------------------------------------------------

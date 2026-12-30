@@ -40,6 +40,10 @@ module vid_fetch #(
     input  logic         fl,
     input  logic [10:0]  want,                       // any clock, steady when wt toggles
     input  logic         wt,
+    input  logic [10:0]  sn,                         // a line begins to be shown (vid_scale.sv): any clock, steady
+    input  logic [1:0]   sk,                         // when st toggles
+    input  logic         st_go,
+    output logic         late,                       // changes when one of its lines is not there
 
     output logic         m_rd,
     output logic [27:0]  m_addr,
@@ -105,6 +109,12 @@ module vid_fetch #(
     wire  [10:0] nb    = {1'b0, span[12:4], 1'b0} + {2'd0, span[12:4]};
     wire  [7:0]  bc    = (left > 10'(BURST)) ? 8'(BURST) : left[7:0];
 
+    logic [2:0]   st_s, c_s;
+    logic         c_go, c_bad;
+    logic [10:0]  c_n;
+    logic [1:0]   c_k;
+    wire          c_miss = c_bad || ({2'd0, c_n} < h4 && !(held_ok[c_s] && held[c_s] == c_n));
+
     logic [1:0]   ph;                                // which of three beats comes
     logic [127:0] kept;                              // what the word under way has of the beats before
     logic [191:0] raw;
@@ -118,6 +128,16 @@ module vid_fetch #(
         if (fl_s[2] != fl_s[1]) fl_pend <= 1'b1;
         if (wt_s[2] != wt_s[1]) wt_pend <= 1'b1;
         lb_we <= 5'd0;
+
+        // the lines a line on the screen is made from, one a clock: a count for each such line that lacks one
+        st_s <= {st_s[1:0], st_go};
+        if (st_s[2] != st_s[1]) begin
+            c_go <= 1'b1; c_n <= sn; c_k <= sk; c_s <= mod5(sn); c_bad <= 1'b0;
+        end else if (c_go) begin
+            c_n <= c_n + 11'd1; c_k <= c_k - 2'd1; c_s <= (c_s == 3'd4) ? 3'd0 : c_s + 3'd1;
+            c_bad <= c_miss;
+            if (c_k == 2'd0) begin c_go <= 1'b0; if (c_miss) late <= ~late; end
+        end
 
         case (st)
         S_IDLE: begin
@@ -208,6 +228,7 @@ module vid_fetch #(
             live <= 1'b0;
             held_ok <= 5'd0;
             lb_we <= 5'd0;
+            c_go <= 1'b0;
         end
     end
 endmodule

@@ -24,6 +24,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/pinedra/sync_fifo.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/pinedra/input_bridge.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/arm_host.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/pic_writer.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/mister/late_count.sv
 
 # the framework
 set_global_assignment -name SEARCH_PATH framework/ip

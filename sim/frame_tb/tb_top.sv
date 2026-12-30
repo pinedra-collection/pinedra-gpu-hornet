@@ -108,6 +108,17 @@ task automatic picture(input string what);
     if (f_lines != 720 || f_lit != pw * ph || f_wrong != 0) err({what, ": HDMI's picture"});
 endtask
 
+// the pictures written to each buffer, and none into one that is shown
+int nb [4]; logic jt_q = 0;
+always @(posedge dut.clk) begin
+    jt_q <= dut.u_pic.j_t;
+    if (jt_q != dut.u_pic.j_t && !dut.sys_reset) begin
+        if (dut.u_pic.j_hdr) nb[dut.u_pic.j_buf]++;
+        if (dut.shown && dut.u_pic.j_buf == dut.f_base[22:21]) err("a line into the buffer HDMI shows");
+        if (dut.sc_run && dut.a_have && dut.u_pic.j_buf == dut.a_buf) err("a line into the buffer the scanout shows");
+    end
+end
+
 string t, own = "T,Hello;"; int k, n0, part = 0;
 longint n_wr;
 initial begin
@@ -115,9 +126,11 @@ initial begin
     #1000 if (dut.gp_in !== 32'h5CA623A4) err($sformatf("identity word %08x", dut.gp_in));
     #100000 if (!dut.board_reset) err("the board runs before main has started");
     out(0); #300 out(32'h8000_0000); #60000;
-    if (rd('h10) != {16'd0, 16'd1, 32'h544E_4850} || rd('h38) != 64'hFFFF_FFFF_0000_0000 || rd('h8010) != {32'd15, 32'd0}) err("the control block at the start");
+    if (rd('h10) != {16'd0, 16'd1, 32'h544E_4850} || rd('h38) != 64'hFFFF_FFFF_0000_0000 || rd('h8010) != {32'd63, 32'd0}) err("the control block at the start");
     if (dut.board_reset) err("the board stays in reset");
-    case (part) 0: menu_and_input(); 3, 4: analog(); 5: waiting(); default: the_picture(); endcase
+    case (part) 0: menu_and_input(); 3, 4: analog(); 5: waiting(); 6: lates(); default: the_picture(); endcase
+    $display("  pictures in each buffer: %0d %0d %0d %0d", nb[0], nb[1], nb[2], nb[3]);
+    if (part != 0 && nb[0] * 4 < nb[0] + nb[1] + nb[2] + nb[3]) err("the first buffer, MiSTer's screenshot, has few of the pictures");
     if (dut.u_hps.fpga_interfaces.n_bad0 != 0) err("writes outside the picture's memory");
     $display("top, part %0d: %0d errors at %0t: %s", part, errors, $time, errors == 0 ? "PASS" : "FAIL");
     $finish;
@@ -223,7 +236,11 @@ task automatic analog();
     raster("480p, visible area 93 %", 2033, 1050, 480, 0);
     `M[CT + 'h8018/8] = 64'h8300; #100_000; avis = 3;                    // the program's word
     raster("480p, 97 % by 0x8018", 2033, 1050, 480, 0);
-    `M[CT + 'h8018/8] = 0; opts(32'h0200_0002); avis = 0;
+    if (dut.board.border) err("the white border without its option");
+    cmd('{16'h001E, 0, 0, 0, 0, 16'h2000, 0, 0, 0}); #100_000; if (!dut.board.border) err("the white border by option bit 77");
+    opts(0); #100_000; if (dut.board.border) err("the white border off again");
+    `M[CT + 'h8018/8] = 0; #100_000;
+    opts(32'h0200_0002); avis = 0;
     `M[CT + 'h70/8] = 64'h0000_0000_0000_FA05; `M[CT + 'h78/8] = {32'h4E41_4353, 32'd0}; #100_000;   // 5 pixels more, 3 lines less
     raster("480p, a program's refresh", 2045, 1044, 480, 0);
     end else begin
@@ -281,6 +298,86 @@ task automatic waiting();
     $display("  the encoder: on %b, burst %0d to %0d, blue %0d, colour signal away from the middle in %0d of 200000 clocks", dut.y_enc, dut.yc_bst[16:10], dut.yc_bst[9:0], n, m);
     if (!dut.y_enc || n != 0 || m < 20_000 || dut.yc_bst != {7'd66, 10'd227}) err("the encoder");
     cmd('{16'h0041, 16'h0000}); #100_000; if (dut.y_enc) err("the encoder stays on");
+endtask
+// ---- the counts of lines that were not there (0x8020 to 0x8037): each fault made once, the others' counts must stand ----
+// The tile layer's lines are also counted here from the pixels written into each bank.
+`define V dut.board.video
+int  kn [4], kl [4], k_ref = 0, k_last = 0, lines = 0; bit k_on = 0;
+int beat0 = 0; logic [2:0] kf_q = 0;
+always @(negedge dut.clk) begin
+    if (`V.line_start && `V.vf == 6 && `V.s_rvalid) beat0++;
+    if (`V.kf == 1 && kf_q == 0) begin kn[`V.b_bank] = 0; kl[`V.b_bank] = int'(`V.b_line); end
+    kf_q = `V.kf;
+    if (`V.kb_we) kn[`V.kb_wa[11:10]]++;
+    // (this is the second half of the line's first clock: what is written at its end is late)
+    if (`V.line_start && `V.vpos_vis) begin
+        lines++;
+        if (k_on && !(kl[`V.vpos[1:0]] == int'(`V.vpos) && kn[`V.vpos[1:0]] >= 511)) begin k_ref++; k_last = int'(`V.vpos); end
+        kn[`V.vpos[1:0]] = 0;
+    end
+end
+int c_was [6];
+function automatic int cnt(input int i); logic [63:0] v; v = rd(i < 4 ? 'h8020 : 'h8028); return int'(v[16 * (i % 4) +: 16]); endfunction
+// `which`: the counts that may move, one bit each; `must`: those that have to; lo and hi for the lowest of these
+task automatic counts(input string what, input logic [5:0] must, input logic [5:0] may, input int lo, input int hi);
+    int d; string s = "";
+    #22_000_000;                                                     // the frame's end, and the words, one a millisecond
+    for (int i = 0; i < 6; i++) begin
+        d = cnt(i) - c_was[i]; s = {s, $sformatf(" %0d", d)};
+        if (must[i] && (d < lo || d > hi)) err($sformatf("%s: count %0d moved by %0d, not %0d to %0d", what, i, d, lo, hi));
+        if (!must[i] && !may[i] && d != 0) err($sformatf("%s: count %0d moved by %0d", what, i, d));
+        c_was[i] = cnt(i);
+    end
+    $display("  %s: tile, Voodoo, panel, writer, HDMI, scanout:%s; pictures %0d, last tile line %0d, least clocks %0d and %0d", what, s,
+        rd('h8028) >> 32 & 'hFFFF, rd('h8028) >> 48 & 'h3FF, rd('h8030) & 'hFFFF, rd('h8030) >> 16 & 'hFFFF);
+endtask
+task automatic at_line(input int l); @(posedge dut.clk iff (`V.line_start && `V.vpos == 10'(l))); #1; endtask
+bit pan_stall = 0;
+always @(posedge dut.clk) if (pan_stall) begin
+    #1 if (`V.vf_pan && `V.vf == 5) force `V.s_waitn = 1'b0; else release `V.s_waitn;
+end
+task automatic lates();
+    int r;
+    start_picture();
+    // a tilemap over the whole picture, a new character for each 8 pixels, and a panel
+    force `V.k_scroll = 32'h0000_0000; force `V.k_ctl = 32'h0001_0000; force `V.k_ctl2 = 32'h0001_0000;
+    force `V.k_incx = 32'h1000_0000; force `V.k_incy = 32'h0000_1000;
+    force `V.v_live = 1'b1;
+    force `V.k_rdata = {15'd0, 4'd0, 13'(`V.k_raddr)};
+    `M[CT + 'h8010/8] = {32'd63, 32'h3300_0001};
+    // a new session: everything from 0
+    `M[CT + 'h30/8] = {32'd0, 32'h0020_0000}; #200_000;
+    if (rd('h38) >> 32 != 2) err("the epoch is not acknowledged");
+    if (rd('h8020) != 0 || rd('h8028) != 0 || rd('h8030) != 64'hFFFF_FFFF) err("the counts at a session's start");
+    repeat (2) @(posedge dut.vid_vs); k_on = 1; #40_000_000;
+    foreach (c_was[i]) c_was[i] = 0;
+    counts("no fault", 0, 0, 0, 0);
+    if ((rd('h8028) >> 32 & 'hFFFF) < 2 || (rd('h8030) & 'hFFFF) == 0 || (rd('h8030) & 'hFFFF) > 7680 || (rd('h8030) >> 16 & 'hFFFF) == 0 || (rd('h8030) >> 16 & 'hFFFF) > 2560) err("the least clocks");
+    if (k_ref != 0) err("the bench's own count of tile lines");
+    at_line(150); force dut.c_ack = 1'b0; at_line(162); release dut.c_ack;
+    counts("port C stands for 12 lines", 6'b000001, 0, 8, 30);
+    if (cnt(0) != k_ref || (rd('h8028) >> 48 & 'h3FF) != k_last || (rd('h8030) & 'hFFFF) != 0) err($sformatf("tile lines: %0d late, the last %0d", k_ref, k_last));
+    r = k_ref;
+    at_line(300); #1000 force dut.bs_waitn = 1'b0; at_line(310); #1000 release dut.bs_waitn;
+    counts("port S stands for 10 lines", 6'b000010, 0, 9, 12);
+    if ((rd('h8030) >> 16 & 'hFFFF) != 0) err("the Voodoo's least clocks");
+    // the row's data come while the next line begins: it is late, the one after it is not begun, and then all is well
+    // (what it hangs on is a beat in that very clock)
+    at_line(200); force dut.bs_read = 1'b0; force dut.bs_waitn = 1'b0; repeat (2490) @(posedge dut.clk); #1 release dut.bs_waitn; release dut.bs_read;
+    counts("a row's data across a line's start", 6'b000010, 0, 1, 2);
+    if (beat0 == 0) err("no beat in a line's first clock");
+    at_line(60); pan_stall = 1; at_line(61); #500 pan_stall = 0; #1 release `V.s_waitn;
+    counts("the panel's row stands", 6'b000100, 6'b000010, 1, 1);
+    at_line(100); force dut.w_req = 1'b0; at_line(120); release dut.w_req;
+    counts("the writer waits for 20 lines", 6'b001000, 0, 17, 21);
+    @(posedge dut.clk_user iff (dut.u_fetch.cur == 11'd100)); force dut.v_rd = 1'b0; #1_000_000 release dut.v_rd;
+    counts("the HDMI reader waits for 1 ms", 6'b010000, 0, 95, 110);   // 9.25 us a line, up to 5 lines ahead
+    opts(32'h0200_0002); repeat (3) @(posedge dut.v_vs); counts("31 kHz", 0, 0, 0, 0);
+    @(posedge dut.v_vs); #5_000_000 force dut.sc_busy = 1'b1; #1_000_000 release dut.sc_busy;
+    counts("the scanout's port stands for 1 ms", 6'b100000, 0, 25, 45);
+    if (k_ref != r) err("tile lines late with the other faults");
+    `M[CT + 'h30/8] = {32'd0, 32'h0030_0000}; #200_000;
+    if (rd('h38) >> 32 != 3 || rd('h8020) != 0 || rd('h8028) != 0 || rd('h8030) != 64'hFFFF_FFFF) err("the counts after a new session");
 endtask
 task automatic the_picture();
     cmd('{16'h001E, 16'h0000, 16'h0200, 0, 0, 0, 0, 0, 0});     // Monitor Type 24 kHz

@@ -107,7 +107,7 @@ scanout u_scan (.clk, .rst(~sc_run), .cfg_31k(1'b1), .cfg_50hz(1'b0), .cfg_lines
 scan_port u_sport (.clk, .rst(g0_s[2] | rst), .s_rd(sc_rd), .s_addr(sc_addr), .s_bcnt(sc_bcnt), .s_busy(sc_busy), .s_dout(sc_dout), .s_dout_ready(sc_dr),
     .idle(sc_idle), .mclk(uclk), .mrst(g0_rst), .m_rd(y_rd), .m_addr(y_addr), .m_bcnt(y_bcnt), .m_busy(y_busy), .m_dout(v_dout), .m_dout_ready(y_dr));
 pic_writer u_pic (.clk, .rst, .vrst, .ce, .de, .vs, .f1, .rgb, .weave(cs == 2), .out_w(g_pw[11:0]), .out_h(g_ph), .taken(f_base[22:21]), .vbl,
-    .fb_base, .fb_w, .fb_h, .shown, .fresh(), .a_take(sc_soon || !sc_run), .a_buf, .a_w, .a_h, .a_have, .mclk(uclk), .mrst(g0_rst), .m_req(w_req), .m_gnt(w_gnt), .m_we(w_we), .m_addr(w_addr),
+    .fb_base, .fb_w, .fb_h, .shown, .fresh(), .a_use(1'b1), .a_take(sc_soon || !sc_run), .a_buf, .a_w, .a_h, .a_have, .mclk(uclk), .mrst(g0_rst), .m_req(w_req), .m_gnt(w_gnt), .m_we(w_we), .m_addr(w_addr),
     .m_bcnt(w_bcnt), .m_din(w_din), .m_busy(w_busy), .m_last(w_last));
 pic_port u_p0 (.clk(uclk), .rst(g0_rst), .r_rd(v_rd), .r_addr(v_addr), .r_bcnt(v_bcnt), .r_busy(v_busy), .r_dr(r_dr),
     .s_rd(y_rd), .s_addr(y_addr), .s_bcnt(y_bcnt), .s_busy(y_busy), .s_dr(y_dr), .p_dr(v_dr), .w_req, .w_gnt, .w_we,

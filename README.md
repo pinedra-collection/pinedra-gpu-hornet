@@ -34,7 +34,7 @@ betas up to 20261230 were. It fetches that framework, unmodified, from `Template
 
 The device is about 92 % full, and timing depends on the seed. `build.sh` does not check it: read
 `output_files/HornetPF.sta.summary`. The release is seed 1: it meets every check at 100 and at -40 degrees C,
-the SHARC's clock with the least to spare, 0.073 ns.
+HDMI's clock with the least setup to spare, 0.294 ns.
 
 ## Benches
 

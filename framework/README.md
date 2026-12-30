@@ -16,7 +16,7 @@ upstream; if any of it is ever offered there, that has to be said with it.
 | `conf_rom.sv` | written new: the menu text from parameters |
 | `ctl_core.sv` | the menu text's parameters |
 | `hps_ports.sv` | port 0's write side |
-| `vid_fetch.sv`, `vid_scale.sv` | the stored picture is 3 bytes a pixel, which is also what MiSTer's main program reads for its screenshots |
+| `vid_fetch.sv`, `vid_scale.sv` | a line that is shown before it was read is reported; the stored picture is 3 bytes a pixel, which is also what MiSTer's main program reads for its screenshots |
 | `vid_geom.sv` | the picture's ratio is given, not taken from the framebuffer's shape |
 | `vid_meter.sv` | 64 MHz, pixels counted by their enable, W10 and W14 to the nearest 16 clocks so that main gets exactly 64 MHz |
 | `scanout.sv` | Pinedra GPU's `rtl/core/scanout.sv`: at 64 MHz, with the visible area (its header) |

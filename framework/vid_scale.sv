@@ -47,17 +47,19 @@
 // The tables (64 phases x 4 taps of 10 bits each, two of them: across and down) are in logic
 // memory, written on main's clock (`t_*`, ctl_system.sv) and read here without a clock.
 //
-// The pixel that leaves is sixteen clocks behind the one counted, as before:
+// The pixel that leaves is eighteen clocks behind the one counted:
 //
 //    E    the counted pixel's flags (a_pic, and two clocks ahead of it `a_pre`)
 //    E+1  its place: p_idx (0), or x_t and the window's step (3)
 //    E+2  the column, kept within the framebuffer
 //    E+3  the memories' addresses; E+5 their pixels
-//    E+6  the pixels for the five products down the frame (`M`)
-//    E+7  the products' sums (DSP blocks); E+8 the column's; E+9 rounded, kept within 0 to 255
-//    E+10 the window, and the weights across
-//    E+11 the products across; E+12 their sum; E+13 rounded, kept within 0 to 255 (`mix`)
-//    E+14 the pixel leaves, black outside the picture (and once more, for the mask)
+//    E+6  their pixels again (`q1`), for the way across the chip
+//    E+7  the pixels for the five products down the frame (`M`)
+//    E+8  the products' sums (DSP blocks); E+9 the column's; E+10 rounded, kept within 0 to 255
+//    E+11 the window, and the weights across
+//    E+12 the products across; E+13 their sum; E+14 rounded, kept within 0 to 255 (`mix`)
+//    E+15 the same again (`mix1`), for the way across the chip
+//    E+16 the pixel leaves, black outside the picture (and once more, for the mask)
 //
 // Around the picture, and while `black` is asked, the screen is black.
 //
@@ -68,9 +70,9 @@
 // like the others, and it is looked at again at the same pixel of that line; with 4,095 lines
 // of front porch behind it the frame goes on whatever `fwait` says. The line's own timing
 // never changes, and the vertical sync, the back porch and the picture are the mode's: with
-// `fwait` at 0 the frame is the mode's, clock for clock. (The pixel that leaves is sixteen
+// `fwait` at 0 the frame is the mode's, clock for clock. (The pixel that leaves is eighteen
 // clocks behind the one counted, and `fwait` comes through three flip-flops: the level
-// counts as it stood eighteen clocks before the horizontal sync's first pixel leaves.)
+// counts as it stood twenty clocks before the horizontal sync's first pixel leaves.)
 //
 // To the core and to vid_geom.sv: `vbl`. It rises where the front porch ends, at that pixel,
 // when the frame goes on (fifteen clocks before the vertical sync's first pixel leaves): that
@@ -116,6 +118,9 @@ module vid_scale (
     output logic         fl,
     output logic [10:0]  want,
     output logic         wt,
+    output logic [10:0]  sn,                         // the top line of the picture's line that is shown now, how many
+    output logic [1:0]   sk,                         // after it that line is made from, and a change as it begins
+    output logic         st,
 
     input  logic         wclk,                       // the line memories' write side (vid_fetch.sv)
     input  logic [4:0]   lb_we,
@@ -135,7 +140,7 @@ module vid_scale (
     output logic         vbl
 );
     localparam int F = 20;                           // bits behind the point (steppings 0 and 2)
-    localparam int D = 13;                           // clocks from the flags to the output
+    localparam int D = 15;                           // clocks from the flags to the output
 
     // ---- the line memories: written a beat of four pixels at a time, read a pixel at a time,
     // each at the column plus its row's offset ----
@@ -148,13 +153,13 @@ module vid_scale (
     end endgenerate
 
     // ---- the tables: a memory a tap, across (h) and down (v) ----
-    logic [5:0]  hph8, vph;                          // the phases they are read at
+    logic [5:0]  hph9, vph;                          // the phases they are read at
     logic [9:0]  htab [4], vtab [4];
     logic [9:0]  htr [4];                            // E+9: the taps across, read
     logic [9:0]  vtr;                                // the tap down being made, read
     generate for (gt = 0; gt < 4; gt++) begin : g_tab
         lut_ram #(.AW(6), .DW(10)) u_h (.wclk(tclk), .we(t_we && !t_wa[8] && t_wa[1:0] == gt), .wa(t_wa[7:2]),
-            .wd(t_wd), .ra(hph8), .q(htab[gt]));
+            .wd(t_wd), .ra(hph9), .q(htab[gt]));
         lut_ram #(.AW(6), .DW(10)) u_v (.wclk(tclk), .we(t_we && t_wa[8] && t_wa[1:0] == gt), .wa(t_wa[7:2]),
             .wd(t_wd), .ra(vph), .q(vtab[gt]));
     end endgenerate
@@ -211,6 +216,7 @@ module vid_scale (
     logic        v_adv;                              // the step just made moved the line on
     logic [3:0]  seq;                                // steps after an event
     logic        first_w;                            // the frame's first `want` is due
+    logic        s_due;                              // the picture's line to come has not begun
     logic        want_go;                            // `want` is set in this clock
     logic [5:0]  fw_n;
     logic        nx_pic, nx_more;                    // the line after this sync is of the picture; so is the one after it
@@ -242,7 +248,7 @@ module vid_scale (
     (* dont_merge *) logic signed [10:0] wv [3][5];
     (* dont_merge *) logic signed [10:0] ws2 [3][5];
     logic signed [10:0] ws1 [5];                     // ws a clock later, ws2 two
-    logic        wv_ld;                              // wv takes ws2 in this clock (seq[1] of a picture line)
+    logic        wv_ld;                              // wv takes ws2 in this clock (seq[2] of a picture line)
     logic signed [10:0] ws [5];
     logic [2:0]  wk;                                 // ws being made: the tap; 5 = done
     logic [2:0]  wi;                                 // and its memory
@@ -267,22 +273,23 @@ module vid_scale (
     /* verilator lint_off UNUSEDSIGNAL */
     logic [11:0] xs;                                 // E+2: the column (below 2,048)
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [5:0]  hsel [2:7];                         // E+2..E+7: the phase across
-    logic [8:2]  d_add, d_fill;                      // E+2..E+8 (the window takes them at E+10, from E+9)
-    logic        add9, fill9;
+    logic [5:0]  hsel [2:8];                         // E+2..E+8: the phase across
+    logic [9:2]  d_add, d_fill;                      // E+2..E+9 (the window takes them at E+11, from E+10)
+    logic        add10, fill10;
 
     // ---- the colours ----
-    logic [7:0]  M [5][3];                           // E+6: the five pixels down the frame, a colour each
-    logic signed [20:0] pA [3], pB [3], pC [3];      // E+7
-    logic signed [22:0] sA [3];                      // E+8
-    logic [7:0]  va [3];                             // E+9: the column's value
-    logic [7:0]  win [4][3];                         // E+10
-    logic signed [10:0] wh [4];                      // E+10: the weights across
-    logic signed [20:0] hA [3], hB [3];              // E+11
-    logic signed [22:0] sH [3];                      // E+12
-    logic [23:0] mix;                                // E+13
-    (* dont_merge *) logic [23:0] rgb_r;             // E+14: rgb's copy for the mask, placed by its own load
-    (* dont_merge *) logic show, show_m;             // E+13: the pixel is shown (for rgb, for rgb_r)
+    logic [23:0] q1 [5];                             // E+6: a register between the line memories and the DSP blocks
+    logic [7:0]  M [5][3];                           // E+7: the five pixels down the frame, a colour each
+    logic signed [20:0] pA [3], pB [3], pC [3];      // E+8
+    logic signed [22:0] sA [3];                      // E+9
+    logic [7:0]  va [3];                             // E+10: the column's value
+    logic [7:0]  win [4][3];                         // E+11
+    logic signed [10:0] wh [4];                      // E+11: the weights across
+    logic signed [20:0] hA [3], hB [3];              // E+12
+    logic signed [22:0] sH [3];                      // E+13
+    logic [23:0] mix, mix1;                          // E+14, E+15
+    (* dont_merge *) logic [23:0] rgb_r;             // E+16: rgb's copy for the mask, placed by its own load
+    (* dont_merge *) logic show, show_m;             // E+15: the pixel is shown (for rgb, for rgb_r)
     assign rgb_m = rgb_r;
 
     /* verilator lint_off UNUSEDSIGNAL */
@@ -444,7 +451,7 @@ module vid_scale (
         for (int s = 0; s < 5; s++) ws1[s] <= ws[s];
         for (int c = 0; c < 3; c++)
             for (int s = 0; s < 5; s++) ws2[c][s] <= ws1[s];
-        wv_ld <= seq[0] && nx_pic;
+        wv_ld <= seq[1] && nx_pic;
         if (wv_ld)
             for (int c = 0; c < 3; c++)
                 for (int s = 0; s < 5; s++) wv[c][s] <= ws2[c][s];
@@ -456,6 +463,9 @@ module vid_scale (
         if (seq[3] && nx_pic) wk <= 3'd0;            // the next line's weights (from seq[3]'s next clock on)
         // the reader is told the line wanted next: the frame's first at fw_n 40, then at seq[3]
         // (decided a clock ahead)
+        // (`want` still names the line that comes)
+        if (seq[0] && nx_pic) begin sn <= want; sk <= v3 ? 2'd3 : {1'b0, v2}; s_due <= 1'b1; end
+        else if (a_pic && s_due) begin s_due <= 1'b0; if (!blk) st <= ~st; end
         want_go <= (first_w && fw_n == 6'd39) || (seq[2] && nx_pic && nx_more);
         if (want_go) begin
             want <= nj;
@@ -529,40 +539,41 @@ module vid_scale (
         d_add[2] <= x_add; d_fill[2] <= x_fill;
         // E+3: the memories' addresses
         for (int s = 0; s < 5; s++) ra[s] <= xs[10:0] + {9'd0, lb_off[s * 2 +: 2]};
-        for (int i = 3; i <= 7; i++) hsel[i] <= hsel[i - 1];
-        for (int i = 3; i <= 8; i++) begin d_add[i] <= d_add[i - 1]; d_fill[i] <= d_fill[i - 1]; end
-        add9 <= d_add[8]; fill9 <= d_fill[8];
+        for (int i = 3; i <= 8; i++) hsel[i] <= hsel[i - 1];
+        for (int i = 3; i <= 9; i++) begin d_add[i] <= d_add[i - 1]; d_fill[i] <= d_fill[i - 1]; end
+        add10 <= d_add[9]; fill10 <= d_fill[9];
 
-        // E+6: the pixels down the frame, each memory's at the column
+        // E+6, E+7: the pixels down the frame, each memory's at the column
+        for (int s = 0; s < 5; s++) q1[s] <= q[s];
         for (int s = 0; s < 5; s++)
-            for (int c = 0; c < 3; c++) M[s][c] <= q[s][c*8 +: 8];
+            for (int c = 0; c < 3; c++) M[s][c] <= q1[s][c*8 +: 8];
 
         for (int c = 0; c < 3; c++) begin
-            // E+7: down the frame, the products' sums (a DSP block each pair, and one for M4)
+            // E+8: down the frame, the products' sums (a DSP block each pair, and one for M4)
             pA[c] <= $signed({1'b0, M[0][c]}) * wv[c][0] + $signed({1'b0, M[1][c]}) * wv[c][1];
             pB[c] <= $signed({1'b0, M[2][c]}) * wv[c][2] + $signed({1'b0, M[3][c]}) * wv[c][3];
             pC[c] <= $signed({1'b0, M[4][c]}) * wv[c][4];
-            // E+8: the column's sum
+            // E+9: the column's sum
             sA[c] <= 23'(pA[c]) + 23'(pB[c]) + 23'(pC[c]);
-            // E+9
+            // E+10
             va[c] <= lim(sA[c]);
-            // E+10: the window (without the table across, the column itself in its first place)
+            // E+11: the window (without the table across, the column itself in its first place)
             if (!h3)
                 win[0][c] <= va[c];
-            else if (fill9) begin
+            else if (fill10) begin
                 for (int t = 0; t < 4; t++) win[t][c] <= va[c];
-            end else if (add9) begin
+            end else if (add10) begin
                 win[0][c] <= win[1][c]; win[1][c] <= win[2][c]; win[2][c] <= win[3][c]; win[3][c] <= va[c];
             end
-            // E+11: across, the products' sums (a DSP block each pair)
+            // E+12: across, the products' sums (a DSP block each pair)
             hA[c] <= $signed({1'b0, win[0][c]}) * wh[0] + $signed({1'b0, win[1][c]}) * wh[1];
             hB[c] <= $signed({1'b0, win[2][c]}) * wh[2] + $signed({1'b0, win[3][c]}) * wh[3];
-            // E+12, E+13
+            // E+13, E+14
             sH[c] <= 23'(hA[c]) + 23'(hB[c]);
             mix[c*8 +: 8] <= lim(sH[c]);
         end
-        // E+10: the weights across, the table's at the pixel's phase, or the column alone
-        hph8 <= hsel[7];                             // E+8; the taps read into a register at E+9
+        // E+11: the weights across, the table's at the pixel's phase, or the column alone
+        hph9 <= hsel[8];                             // E+9; the taps read into a register at E+10
         for (int t = 0; t < 4; t++) htr[t] <= htab[t];
         for (int t = 0; t < 4; t++) wh[t] <= h3 ? dbl(htr[t]) : (t == 0) ? 11'sd256 : 11'sd0;
 
@@ -571,11 +582,12 @@ module vid_scale (
         d_hs  <= {d_hs[D-2:0],  a_hs};
         d_vs  <= {d_vs[D-2:0],  a_vs};
         d_pic <= {d_pic[D-2:0], a_pic};
+        mix1  <= mix;
         // (whether the pixel is shown, a clock ahead: a copy for each output)
         show  <= d_pic[D-2] && !blk;
         show_m <= d_pic[D-2] && !blk;
-        rgb   <= show ? mix : 24'd0;
-        rgb_r <= show_m ? mix : 24'd0;
+        rgb   <= show ? mix1 : 24'd0;
+        rgb_r <= show_m ? mix1 : 24'd0;
         de  <= d_de[D-1];
         hs  <= d_hs[D-1];
         vs  <= d_vs[D-1];
@@ -594,7 +606,7 @@ module vid_scale (
             seq <= 4'd0;
             first_w <= 1'b0;
             wk <= 3'd5; wka <= 3'd5;
-            want_go <= 1'b0; wv_ld <= 1'b0;
+            want_go <= 1'b0; wv_ld <= 1'b0; s_due <= 1'b0;
             nx_pic <= 1'b0;
             x0 <= 13'd0; x1 <= 13'd0; y0 <= 12'd0; y1 <= 12'd0;
             d_de <= '0; d_hs <= '0; d_vs <= '0; d_pic <= '0;

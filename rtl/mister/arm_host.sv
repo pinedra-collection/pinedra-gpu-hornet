@@ -74,6 +74,7 @@ module arm_host #(
     input  logic [15:0] joy0_l, joy0_r, joy1_l,
     input  logic [36:0] pads,           // PF: pads 1 to 5's events, in place of joy1 and joy1_l
     input  logic [63:0] st_port,        // PF: 0x40
+    input  logic [191:0] st_late,       // PF: 0x8020 to 0x8037, late_count.sv
     input  logic [1:0]  st_wait,        // 0x2008 [18:17]
     output logic [5:0]  area,           // the analog picture's visible area, 0x8018 [15] and [12:8]
     output logic        pos_set,        // 0x48 has its tag
@@ -291,6 +292,10 @@ logic        session;
 logic [11:0] epoch;
 logic [15:0] tmr;
 logic [3:0]  ik;
+logic [1:0]  lt_i;                      // the word of st_late next, 3: all written
+logic [5:0]  lt_c;                      // one every 64 polls
+logic        lt_due;
+wire  [1:0]  lt_k = lt_i == 2'd3 ? 2'd0 : lt_i;
 logic        c_push;                    // the commands' word goes into pw this clock
 logic [31:0] c_pa;
 logic [63:0] c_pd;
@@ -330,17 +335,28 @@ always_ff @(posedge clk) begin
         4'd8: begin pw_a <= CTRL + 32'h58; pw_d <= {16'd0, RELEASE}; end
         4'd9: begin pw_a <= CTRL + 32'hC0; pw_d <= {TAG, LEVEL, SHARED}; end
         4'd10: begin pw_a <= CTRL + 32'h8018; pw_d <= 64'd0; end
-        4'd11: begin pw_a <= CTRL + 32'h8010; pw_d <= {PF ? 32'd15 : 32'd7, 32'd0}; end            // the panel: off; 0x8014: features, docs/HOST_PORT.md
+        4'd11: begin pw_a <= CTRL + 32'h8010; pw_d <= {PF ? 32'd63 : 32'd7, 32'd0}; if (!PF) ik <= 4'd15; end            // the panel: off; 0x8014: features, docs/HOST_PORT.md
+        4'd12: begin pw_a <= CTRL + 32'h8020; pw_d <= st_late[63:0]; end
+        4'd13: begin pw_a <= CTRL + 32'h8028; pw_d <= st_late[127:64]; end
+        4'd14: begin pw_a <= CTRL + 32'h8030; pw_d <= st_late[191:128]; end
         default: begin pw_a <= CTRL + 32'h10; pw_d <= {16'd0, LEVEL, TAG}; tmr <= 16'd0; cold <= 1'b0; m <= M_RUN; end
         endcase
     end
     M_SESS: begin                       // the status words are written before the epoch is acknowledged
-        base <= p_base; mask <= p_mask; tail <= p_tail & p_mask;
+        base <= p_base; mask <= p_mask; tail <= p_tail & p_mask; lt_i <= PF ? 2'd0 : 2'd3;
         m <= M_SESS2;
     end
-    M_SESS2: if (!s0_f && !s8_f && !pw_v) begin session <= 1'b1; tmr <= 16'd0; m <= M_RUN; end
+    M_SESS2: if (!pw_v && lt_i != 2'd3) begin
+        pw_v <= 1'b1; pw_be <= 8'hFF; pw_a <= CTRL + 32'h8020 + {27'd0, lt_i, 3'b000}; pw_d <= st_late[64 * lt_i +: 64];
+        lt_i <= lt_i + 2'd1;
+    end else if (!s0_f && !s8_f && !pw_v) begin session <= 1'b1; tmr <= 16'd0; m <= M_RUN; end
     default: begin
         if (tmr >= 16'(POLL - 1) && !pl_v) begin tmr <= 16'd0; pl_v <= 1'b1; end
+        if (pl_done) begin lt_c <= lt_c + 6'd1; if (&lt_c) lt_due <= PF; end
+        if (lt_due && !pw_v && !c_push) begin
+            pw_v <= 1'b1; pw_be <= 8'hFF; pw_a <= CTRL + 32'h8020 + {27'd0, lt_k, 3'b000}; pw_d <= st_late[64 * lt_k +: 64];
+            lt_i <= lt_k + 2'd1; lt_due <= 1'b0;
+        end
         if (pl_done) begin
             osd_hide <= p_hide;
             pos_set <= p_pset; pos <= p_pos; wait_max <= p_wait; scan_cfg <= p_sset ? {p_scan5, p_scan} : 80'd0;
@@ -355,6 +371,7 @@ always_ff @(posedge clk) begin
     if (rst) begin
         m <= M_BRD; to_init <= 1'b1; cold <= 1'b1; session <= 1'b0; brd_rst <= 1'b1; tmr <= 16'd0;
         pos_set <= 1'b0; pos <= 32'd0; wait_max <= 24'd0; scan_cfg <= 80'd0;
+        lt_i <= 2'd3; lt_c <= 6'd0; lt_due <= 1'b0;
         pl_v <= 1'b0; pw_v <= 1'b0; osd_hide <= 16'd0; epoch <= 12'd0;
     end
 end
