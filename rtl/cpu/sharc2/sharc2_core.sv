@@ -861,7 +861,7 @@ endfunction
 // ALU
 // ------------------------------------------------------------------------------------------
 
-logic        d_go, x_go, d_mc_wait, x_busy, x_alu_needs_astat;
+logic        d_go, x_free, x_go, d_mc_wait, x_busy, x_alu_needs_astat;
 logic [31:0] x_aclr, x_aset, x_sset, w_aclr, w_aset, w_sset;
 logic        x_mrf_we, x_mrb_we, w_on;
 logic [63:0] x_mr_d;
@@ -885,7 +885,7 @@ assign alu_astat = (x_hclk || xph == XS_EXEC) ? c.c_astat : x_c_astat;
 
 sharc2_alu #(.SUBSET(SUBSET), .ONE_FADD(ONE_FADD)) u_alu (
     .clk, .ce,
-    .d_go, .d_comp_on(d_dec.comp_on), .d_comp(pm_q[22:0]),
+    .d_go, .x_free, .d_comp_on(d_dec.comp_on), .d_comp(pm_q[22:0]),
     .d_ax(fwd_e(d_dec.i_ax)), .d_ay(fwd_e(d_dec.i_ay)),
     .d_sx(fwd_sel_e(d_dec.i_ax)), .d_sy(fwd_sel_e(d_dec.i_ay)), .d_fu(x_uw_d), .d_mc_wait,
     .x_go, .x_drop(x_squash), .x_exec(alu_exec), .x_comp_on(x_dec.comp_on && !alu_shimm), .x_comp(x_op[22:0]),
@@ -1455,6 +1455,9 @@ always_comb begin
               x_pm_read || x_pm_write || booting ||
               (serial && (x_valid || xr_we != 0 || w_lwe != 0 || w_on || ww_we != 0 || e_busy || e_start));
     d_go = !d_block && (!x_valid || x_go) && !x_squash;
+    // X's registers load whenever X is or becomes empty: the hazards, a long way from the opcode, decide
+    // only whether what they hold is valid
+    x_free = !x_valid || x_go;
     d_keep = d_valid && !d_go && !(redirect && (x_squash || d_pc != redirect_pc));
 
     // the fetch address assumes D goes: a D that waits holds pm_q instead (pm_en), so that d_go
@@ -1473,7 +1476,7 @@ end
 // through D's issue logic.
 // A load into a DAG register or USTAT (no post-modify) is one of these too: the handler writes the
 // register from port B's data. It waits in D for a store to its address, not for the engine.
-logic        el_c, ld_rd, ld_go;
+logic        el_c, ld_rd, ld_go, ld_ok;  // ld_ok: ld_go if D goes
 logic [7:0]  el_ur;
 logic [31:0] el_a;
 logic [DMAW-1:0] el_lo;            // el_a's low bits (0x28000's are 0), from the low bits alone: port B's address
@@ -1509,7 +1512,8 @@ always_comb begin
     // whether X takes it depends on the whole address
     el_st = x_valid && x_dmw && x_sma[DMAW-1:0] == el_lo;
     ld_rd = d_valid && el_c && !serial && !(x_valid && x_pb) && !e_portb_do;
-    ld_go = d_go && ld_rd && !el_st && el_a >= 32'h28000 && el_a < 32'h28000 + DM_WORDS;
+    ld_ok = ld_rd && !el_st && el_a >= 32'h28000 && el_a < 32'h28000 + DM_WORDS;
+    ld_go = d_go && ld_ok;
 end
 // the early load's data, and whether R[r] takes it at this edge (its instruction commits now; it
 // beats X's other results for r, as the load is applied after the compute)
@@ -1763,6 +1767,9 @@ always_ff @(posedge clk) begin
             x_valid <= 1'b1;
             x_s1l <= x_valid && d_str && x_late[d_dec.i_s1];
             xph <= XS_EXEC;
+            x_el <= ld_ok; x_el_u <= ld_ok && el_uc;
+        end
+        if (x_free) begin
             x_pc <= d_pc;
             x_op <= pm_q;
             x_usel <= usrc_sel(pm_q);
@@ -1781,15 +1788,15 @@ always_ff @(posedge clk) begin
                 x_sM[g] <= d_dI[g] + d_dM[g]; x_sX[g] <= d_dI[g] + d_imm[g];
                 x_pd[g] <= d_pd[g];
             end
-            x_aok <= d_aok || d_shf || (ld_go && el_uc) || d_iop;
+            x_aok <= d_aok || d_shf || (ld_ok && el_uc) || d_iop;
             x_iop <= d_iop;
-            x_el_u <= ld_go && el_uc; x_el_ur <= el_ur;
+            x_el_ur <= el_ur;
             x_shf <= d_shf; x_sha <= d_ma[16:0];
-            x_late <= d_ci.late | (d_dec.ld & ~(ld_go ? bit16(el_r) : 16'h0));
-            x_late_ld <= d_dec.ld & ~d_ci.late & ~(ld_go ? bit16(el_r) : 16'h0);
+            x_late <= d_ci.late | (d_dec.ld & ~(ld_ok ? bit16(el_r) : 16'h0));
+            x_late_ld <= d_dec.ld & ~d_ci.late & ~(ld_ok ? bit16(el_r) : 16'h0);
             x_sma <= d_ma[14:0];
             x_dmw <= dm_write_form(pm_q); x_pb <= !SUBSET && pm_q[47:45] == 3'b001;
-            x_el <= ld_go; x_el_r <= el_r;
+            x_el_r <= el_r;
         end
 
         // ---------------------------------------------------------------- F / D

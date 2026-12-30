@@ -22,6 +22,7 @@ module sharc2_alu #(
 
     // D: the instruction entering X at this edge (d_go), with its adder operands
     input  logic        d_go,
+    input  logic        x_free,         // X is or becomes empty: the operands load, whether or not D goes
     input  logic        d_comp_on,
     input  logic [22:0] d_comp,
     input  logic [31:0] d_ax, d_ay,
@@ -163,7 +164,8 @@ always_ff @(posedge clk) if (ce && x_go)
 logic        x_mc, x_mb, w_mb, x_avg, w_avg;       // x_mc: a slow op in X; x_mb: on the second unit
 logic        d_mb;
 assign d_mb = x_mc && !x_mb;
-always_ff @(posedge clk) if (ce && d_go) begin
+// (x_free, not d_go, as X's registers. A FAVG in X still needs avg_* in W)
+always_ff @(posedge clk) if (ce && x_free) begin
     if (di.mc && !d_mb) begin
         mc_x <= d_ax; mc_y <= d_ay; mc_op <= di.mc_op;
         mc_sx <= d_sx; mc_sy <= d_sy; mc_f0 <= xw_d0; mc_f1 <= xw_d1; mc_fu <= d_fu;
@@ -172,7 +174,7 @@ always_ff @(posedge clk) if (ce && d_go) begin
         mb_x <= d_ax; mb_y <= d_ay; mb_op <= di.mc_op;
         mb_sx <= d_sx; mb_sy <= d_sy; mb_f0 <= xw_d0; mb_f1 <= xw_d1; mb_fu <= d_fu;
     end
-    if (di.avg) begin avg_x <= d_ax; avg_y <= d_ay; end
+    if (di.avg && !x_avg) begin avg_x <= d_ax; avg_y <= d_ay; end
 end
 assign d_mc_wait = (di.mc && d_mb && !(di.mc_op == MC_FLOAT || di.mc_op == MC_FLOATBY || di.mc_op == MC_MIN || di.mc_op == MC_MAX)) ||
                    (di.avg && x_avg);

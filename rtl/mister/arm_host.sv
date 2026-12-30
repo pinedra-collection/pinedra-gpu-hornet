@@ -4,8 +4,8 @@
 // (docs/HOST_PORT.md; the interface: docs/INTERFACE.md). It knows nothing of
 // the board but a stream of writes (hw_*), a read port (hr_*) and the status words' inputs.
 //
-//   poll      a burst of 0x20-0x6F every POLL clocks, whatever else goes on: ring, epoch and tail,
-//             the OSD lines hidden, the options held; then one beat of 0x8018, how HDMI shows interlaced pictures, or,
+//   poll      a burst of 0x20-0x7F every POLL clocks, whatever else goes on: ring, epoch and tail, the analog picture's
+//             settings, the wait for a frame, the OSD lines hidden, the options held; then one beat of 0x8018, how HDMI shows interlaced pictures, or,
 //             after a new number in 0x60 [23:16], sixteen characters of a program's OSD lines (0x3000)
 //   ring      read ahead in bursts of up to 16 beats; commands run in order, one after the other
 //   writes    single 64-bit words, one request at a time in the order they are made, so a fence is
@@ -22,6 +22,7 @@ module arm_host #(
     parameter logic [15:0] LEVEL    = 16'd1,                // this core's interface
     parameter logic [15:0] SHARED   = 16'd22,               // Pinedra's, its shared parts (what is missing: docs/HOST_PORT.md)
     parameter logic [47:0] RELEASE  = 48'h0000_0001_0000,   // major, minor, patch
+    parameter bit          PF       = 1'b0,                 // Pinedra's framework around it: its pads 1 to 5, 0x40, and what 0x48, 0x50, 0x70 and 0x78 set
     parameter int          POLL     = 1024,                 // clocks
     parameter int          RST_CLKS = 64                    // brd_rst's length at least
 ) (
@@ -71,6 +72,14 @@ module arm_host #(
     input  logic [15:0] ps2_mouse_ext,
     input  logic [31:0] joy0, joy1,
     input  logic [15:0] joy0_l, joy0_r, joy1_l,
+    input  logic [36:0] pads,           // PF: pads 1 to 5's events, in place of joy1 and joy1_l
+    input  logic [63:0] st_port,        // PF: 0x40
+    input  logic [1:0]  st_wait,        // 0x2008 [18:17]
+    output logic [5:0]  area,           // the analog picture's visible area, 0x8018 [15] and [12:8]
+    output logic        pos_set,        // 0x48 has its tag
+    output logic [31:0] pos,
+    output logic [23:0] wait_max,       // 0x50, in 10 ns; 0 none
+    output logic [79:0] scan_cfg,       // 0x70, 0x78
     input  logic [63:0] status,
     output logic [15:0] osd_hide,       // status_menumask
     output logic        weave,          // interlaced pictures on HDMI: both fields in one, 0x8018 bit 1
@@ -87,7 +96,7 @@ function automatic logic [31:0] win(input logic [31:0] a);
 endfunction
 
 typedef enum logic [3:0] { M_STOP, M_BRD, M_BRD2, M_POLL, M_POLLW, M_INIT, M_SESS, M_SESS2, M_RUN } m_t;
-typedef enum logic [3:0] { C_OFF, C_HDR, C_PAR, C_EXEC, C_COPY, C_RD, C_RDW, C_RDP, C_H18, C_H38, C_BAD } c_t;
+typedef enum logic [3:0] { C_OFF, C_HDR, C_PAR, C_EXEC, C_COPY, C_RD, C_RDW, C_RDP, C_H40, C_H18, C_H38, C_BAD } c_t;
 typedef enum logic [2:0] { K_POLL, K_RING, K_DATA, K_WORD, K_LINES } k_t;
 m_t  m;
 c_t  c;
@@ -167,9 +176,9 @@ always_ff @(posedge clk) begin
     if (go_rd) begin
         m_read <= 1'b1; {m_be_hi, m_be} <= 8'hFF;
         m_addr  <= win(go_pl ? CTRL + 32'h20 : go_cf ? cf_a : go_rf ? rf_a : ln_pend ? CTRL + 32'h3000 + {19'd0, ln_cnt, 7'd0} : CTRL + 32'h8018);
-        m_burst <= go_pl ? 11'd20 : go_cf ? {5'd0, cf_n, 1'b0} : go_rf ? {5'd0, rf_n, 1'b0} : ln_pend ? 11'd32 : 11'd2;
+        m_burst <= go_pl ? 11'd24 : go_cf ? {5'd0, cf_n, 1'b0} : go_rf ? {5'd0, rf_n, 1'b0} : ln_pend ? 11'd32 : 11'd2;
         tq[tq_w].k  <= go_pl ? K_POLL : go_cf ? K_DATA : go_rf ? K_RING : ln_pend ? K_LINES : K_WORD;
-        tq[tq_w].n  <= go_pl ? 5'd10 : go_cf ? cf_n : go_rf ? rf_n : ln_pend ? 5'd16 : 5'd1;
+        tq[tq_w].n  <= go_pl ? 5'd12 : go_cf ? cf_n : go_rf ? rf_n : ln_pend ? 5'd16 : 5'd1;
         tq[tq_w].lo <= !go_pl && !go_cf && rf_lo;
         tq[tq_w].hi <= !go_pl && !go_cf && rf_hi;
         tq_w <= tq_w + 2'd1;
@@ -197,18 +206,27 @@ logic [11:0] p_epoch;
 logic [15:0] p_hide;
 logic [7:0]  p_num;
 logic [31:0] p_hold;
+logic        p_pset, p_sset;
+logic [31:0] p_pos;
+logic [23:0] p_wait;
+logic [63:0] p_scan;
+logic [15:0] p_scan5;
 logic        pl_done;
 always_ff @(posedge clk) begin
     pl_done <= rx_last && th.k == K_POLL;
     if (m_rvalid && th.k == K_POLL) case (rx_k)
         5'd0: begin p_base <= m_rdata; p_mask <= 20'(m_rdata_hi - 32'd1); end       // 0x20
         5'd2: {p_epoch, p_tail} <= m_rdata;                                         // 0x30
+        5'd5: begin p_pset <= m_rdata_hi == 32'h534F_5041; p_pos <= m_rdata; end           // 0x48 "APOS"
+        5'd6: p_wait <= m_rdata_hi == 32'h5449_4157 ? m_rdata[23:0] : 24'd0;                 // 0x50 "WAIT"
+        5'd10: p_scan <= {m_rdata_hi, m_rdata};                                              // 0x70
+        5'd11: {p_sset, p_scan5} <= {m_rdata_hi == 32'h4E41_4353, m_rdata[15:0]};            // 0x78 "SCAN"
         5'd8: {p_num, p_hide} <= (m_rdata_hi == 32'h4544_4948) ? m_rdata[23:0] : 24'd0;   // 0x60 "HIDE"
         5'd9: p_hold <= (m_rdata_hi == 32'h444C_4F48) ? m_rdata : 32'd0;            // 0x68 "HOLD"
         default: ;
     endcase
-    if (m_rvalid && th.k == K_WORD) weave <= m_rdata[1];
-    if (rst || (m == M_BRD && to_init)) weave <= 1'b0;
+    if (m_rvalid && th.k == K_WORD) {area, weave} <= {m_rdata[15], m_rdata[12:8], m_rdata[1]};
+    if (rst || (m == M_BRD && to_init)) {area, weave} <= 7'd0;
 end
 
 wire         flush = rst || m == M_BRD;
@@ -295,20 +313,24 @@ always_ff @(posedge clk) begin
     // the poll after the board's reset: the ring's place is read after the epoch was seen
     M_POLL: begin pl_v <= 1'b1; m <= M_POLLW; end
     M_POLLW: if (pl_done) begin
-        epoch <= p_epoch; ik <= cold ? 4'd0 : 4'd2;
+        epoch <= p_epoch; ik <= !cold ? 4'd6 : PF ? 4'd0 : 4'd4;
         m <= to_init ? M_INIT : M_SESS;
     end
     M_INIT: if (!pw_v) begin
         pw_v <= 1'b1; pw_be <= 8'hFF; ik <= ik + 4'd1;
         case (ik)
-        4'd0: begin pw_a <= CTRL + 32'h60; pw_d <= 64'd0; end
-        4'd1: begin pw_a <= CTRL + 32'h68; pw_d <= 64'd0; end
-        4'd2: begin pw_a <= CTRL + 32'h18; pw_d <= 64'd0; end
-        4'd3: begin pw_a <= CTRL + 32'h38; pw_d <= {32'hFFFF_FFFF, 32'd0}; end      // no epoch taken
-        4'd4: begin pw_a <= CTRL + 32'h58; pw_d <= {16'd0, RELEASE}; end
-        4'd5: begin pw_a <= CTRL + 32'hC0; pw_d <= {TAG, LEVEL, SHARED}; end
-        4'd6: begin pw_a <= CTRL + 32'h8018; pw_d <= 64'd0; end
-        4'd7: begin pw_a <= CTRL + 32'h8010; pw_d <= {32'd7, 32'd0}; end            // the panel: off; 0x8014: features, docs/HOST_PORT.md
+        4'd0: begin pw_a <= CTRL + 32'h48; pw_d <= 64'd0; end
+        4'd1: begin pw_a <= CTRL + 32'h50; pw_d <= 64'd0; end
+        4'd2: begin pw_a <= CTRL + 32'h70; pw_d <= 64'd0; end
+        4'd3: begin pw_a <= CTRL + 32'h78; pw_d <= 64'd0; end
+        4'd4: begin pw_a <= CTRL + 32'h60; pw_d <= 64'd0; end
+        4'd5: begin pw_a <= CTRL + 32'h68; pw_d <= 64'd0; end
+        4'd6: begin pw_a <= CTRL + 32'h18; pw_d <= 64'd0; end
+        4'd7: begin pw_a <= CTRL + 32'h38; pw_d <= {32'hFFFF_FFFF, 32'd0}; end      // no epoch taken
+        4'd8: begin pw_a <= CTRL + 32'h58; pw_d <= {16'd0, RELEASE}; end
+        4'd9: begin pw_a <= CTRL + 32'hC0; pw_d <= {TAG, LEVEL, SHARED}; end
+        4'd10: begin pw_a <= CTRL + 32'h8018; pw_d <= 64'd0; end
+        4'd11: begin pw_a <= CTRL + 32'h8010; pw_d <= {PF ? 32'd15 : 32'd7, 32'd0}; end            // the panel: off; 0x8014: features, docs/HOST_PORT.md
         default: begin pw_a <= CTRL + 32'h10; pw_d <= {16'd0, LEVEL, TAG}; tmr <= 16'd0; cold <= 1'b0; m <= M_RUN; end
         endcase
     end
@@ -321,6 +343,7 @@ always_ff @(posedge clk) begin
         if (tmr >= 16'(POLL - 1) && !pl_v) begin tmr <= 16'd0; pl_v <= 1'b1; end
         if (pl_done) begin
             osd_hide <= p_hide;
+            pos_set <= p_pset; pos <= p_pos; wait_max <= p_wait; scan_cfg <= p_sset ? {p_scan5, p_scan} : 80'd0;
             if (p_epoch != epoch) begin to_init <= 1'b0; session <= 1'b0; m <= M_STOP; end
             else if (session) tail <= p_tail & mask;
         end
@@ -331,6 +354,7 @@ always_ff @(posedge clk) begin
     end
     if (rst) begin
         m <= M_BRD; to_init <= 1'b1; cold <= 1'b1; session <= 1'b0; brd_rst <= 1'b1; tmr <= 16'd0;
+        pos_set <= 1'b0; pos <= 32'd0; wait_max <= 24'd0; scan_cfg <= 80'd0;
         pl_v <= 1'b0; pw_v <= 1'b0; osd_hide <= 16'd0; epoch <= 12'd0;
     end
 end
@@ -381,6 +405,7 @@ always_comb begin
             c_push = 1'b1; c_pa = rd_a; c_pd = half ? {hr_rdata_q, rd_lo} : {32'd0, hr_rdata_q};
             c_pbe = half ? 8'hFF : 8'h0F;
         end
+        C_H40: begin c_push = 1'b1; c_pa = CTRL + 32'h40; c_pd = st_port; end
         C_H18: c_push = 1'b1;
         C_H38: begin c_push = 1'b1; c_pa = CTRL + 32'h38; c_pd = {20'd0, epoch, 12'd0, head}; end
         default: ;
@@ -397,7 +422,7 @@ always_ff @(posedge clk) begin
     C_OFF: ;
     C_HDR: begin
         pi <= 2'd1;
-        if (hd_due || (head == tail && head != hd_put)) c <= C_H18;
+        if (hd_due || (head == tail && head != hd_put)) c <= PF ? C_H40 : C_H18;
         else if (w_take) begin
             op <= w[31:24]; a <= w[23:16];
             case (w[31:24])
@@ -452,6 +477,7 @@ always_ff @(posedge clk) begin
         half <= 1'b0; rd_a <= rd_a + 32'd8;
         if (left == 0) begin packets <= packets + 32'd1; c <= C_HDR; end else c <= C_RD;
     end
+    C_H40: if (c_push) c <= C_H18;
     C_H18: if (c_push) c <= C_H38;
     C_H38: if (c_push) begin hd_put <= head; hd_due <= 1'b0; c <= bad ? C_BAD : C_HDR; end
     default: ;                          // C_BAD: nothing more until the next epoch
@@ -500,8 +526,8 @@ always_ff @(posedge clk) begin
     if (rst) begin pad_ev <= {1'b0, 4'd5, 32'd0}; pad_out <= 1'b0; pad_in <= 1'b0; j1_put <= 32'd0; l1_put <= 16'd0; end
 end
 input_bridge #(.CTRL(CTRL)) u_input (
-    .clk, .rst(rst), .ps2_key, .ps2_mouse, .ps2_mouse_ext, .joy(joy0), .joy_l(joy0_l), .joy_r(joy0_r), .pad_ev,
-    .disp_new, .disp_word({fb_shown, 3'b000, vbl_n}), .status, .dbg_word(192'd0),
+    .clk, .rst(rst), .ps2_key, .ps2_mouse, .ps2_mouse_ext, .joy(joy0), .joy_l(joy0_l), .joy_r(joy0_r), .pad_ev(PF ? pads : pad_ev),
+    .disp_new, .disp_word({fb_shown, PF ? st_wait : 2'b00, 1'b0, vbl_n}), .status, .dbg_word(192'd0),
     .fld_new(1'b0), .fld_word(42'd0),
     .m_we(br_we), .m_addr(br_addr), .m_din(br_din), .m_busy(!go_br), .port_rd(1'b0)
 );

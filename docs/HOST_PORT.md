@@ -116,8 +116,25 @@ all 928 words in groups of 16, one after each poll: about 1 ms. A new number sta
   from 25 up in the file's order, so the file's first line is `monitor = Monitor Type: 15KHz, 24KHz`; the other
   lines come to other bits than the compiled ones, and the program takes them from `PND_OSD_MAP`. A program that writes its own text
   chooses its bits, and may ask bit 2 of 0x8014 in place of the level.
-- Of the levels up to 22 the core does not have the pads 3 to 6 (level 20) and does not read or clear 0x48, 0x70 and 0x78
-  (the analog picture's position, a program's refresh).
+- Of the levels up to 22 the core with `sys/` does not have the pads 3 to 6 (level 20) and does not read or clear 0x48, 0x50, 0x70
+  and 0x78. The one on Pinedra's framework has them all (below).
+
+### On Pinedra's framework (revision `HornetPF`)
+
+Bit 3 of 0x8014 is set (the word is 15). Everything above holds, and these words are added, as Pinedra GPU's `doc/CORE.md` has them:
+
+| | |
+|---|---|
+| 0x40 | [31:0] clocks the DDR3 port made a request wait, [47:32] the scanout's underruns |
+| 0x48 | the analog picture's position and flicker filter, with "APOS" at 0x4C; without it the option word's |
+| 0x50 | the longest time HDMI waits for a frame, in 10 ns, with "WAIT" at 0x54. A frame here is a stored picture: a frame at 24 kHz, a field at 15 kHz with bob, two with weave |
+| 0x70, 0x78 | a program's refresh, with "SCAN" at 0x7C. For Pinedra's five modes only: with Analog video at Auto it brings them in at 15 kHz, unless Monitor Type is 24 kHz |
+| 0x8018 | [15] with [12:8]: the visible area, 100 % less so many hundredths (20 at most), in place of option bits 24:20 |
+| 0x2008 | [17] is 1, HDMI can wait; [18] it is asked to. [16] stays 0, the count is the game's vblank whatever "VSync follows" says |
+| 0x2010 | bits 24:1 are Pinedra's Video page |
+| 0x2800 | pads 1 to 6 with both sticks, types 3 to 14 |
+
+0x48, 0x50, 0x70 and 0x78 are cleared when the core is loaded, 0x8018 as above. Status bits 122:121 mean full screen at 1 and 4:3 else.
 
 With 15 kHz chosen (status bit 25 at 0) and the raster in force the 24 kHz one, the core sends the picture out at 15.33 kHz
 interlaced: Thrill Drive and Teraburst, which have no 15 kHz mode, and any game from a load or a reset until it writes the

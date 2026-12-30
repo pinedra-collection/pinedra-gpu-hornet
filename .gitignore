@@ -1,6 +1,9 @@
 # MiSTer's framework (build.sh fetches it) and what the build writes
 /sys/
 /build_id.v
+/framework/ip/pll_core_one.v
+/yc_sin.hex
+/obj_verilator/
 /*.cdf
 /c5_pin_model_dump.txt
 /hps_isw_handoff/

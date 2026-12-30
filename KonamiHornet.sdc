@@ -12,9 +12,9 @@ if {$::TimeQuestInfo(nameofexecutable) eq "quartus_fit"} {
     set dsp_clk [get_clocks {*pll|pll_inst|altera_pll_i|general[2].gpll~PLL_OUTPUT_COUNTER|divclk}]
     set_clock_uncertainty -add -setup 0.4 -from $dsp_clk -to $dsp_clk
     # The write ports of the MLAB memories on clk_sys: hold misses of 0.024 and 0.090 ns at
-    # `7783d08` with -0.13 here, a register beside its memory. A minimum delay gets no credit for the shared
-    # clock path (about 0.28 ns), so that a negative one is still margin
-    set_min_delay -from [get_clocks {*pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] -to [get_registers {*sharc2_lutram:*lutrama*}] -0.03
+    # `7783d08` with -0.13 here and of 0.059 at `a209306` with -0.03, a register beside its memory. A minimum delay gets no credit for the shared
+    # clock path (about 0.28 ns)
+    set_min_delay -from [get_clocks {*pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] -to [get_registers {*sharc2_lutram:*lutrama*}] 0.07
 }
 
 # The scaler's line counter changes only on the clock its pixel counter wraps, once a line
