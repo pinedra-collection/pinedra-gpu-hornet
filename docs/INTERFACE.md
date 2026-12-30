@@ -162,7 +162,7 @@ read at 0x2010:
 - Bits 32:25 for the game's eight switches, each 0 for the port's default. The game's byte is its default with those bits inverted: 0x7B for
   Gradius IV and NBA Play By Play, 0x3F for Thrill Drive, 0x7F for Teraburst.
   Bits 26 to 29 have no line in the OSD, and the ARM ignores 27, the harness: always JAMMA.
-- Monitor Type is one of them, 15 kHz as 0, the default, and 24 kHz as 1; the other way round in a core without bit 1 in 0x8014. The game reads it at
+- Monitor Type is one of them, 15 kHz as 0, the default, and 24 kHz as 1, which it reads too while the analog output is at 31 kHz ([`HOST_PORT.md`](HOST_PORT.md)); the other way round in a core without bit 1 in 0x8014. The game reads it at
   power-on, so a change needs a reset. In MAME Gradius IV gives 512 x 192 and NBA Play By Play 600 x 236 at 15 kHz. Thrill Drive and Teraburst have no such
   mode: with 15 kHz chosen the core sends their 512 x 384 out interlaced, and their timing stays ([`HOST_PORT.md`](HOST_PORT.md)).
 - These are the places in the core's own menu. A program's own lines (`osd.txt`) replace that menu and take the bits from 25 up in their order, and the

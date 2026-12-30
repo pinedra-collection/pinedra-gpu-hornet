@@ -128,7 +128,7 @@ initial begin
     out(0); #300 out(32'h8000_0000); #60000;
     if (rd('h10) != {16'd0, 16'd1, 32'h544E_4850} || rd('h38) != 64'hFFFF_FFFF_0000_0000 || rd('h8010) != {32'd63, 32'd0}) err("the control block at the start");
     if (dut.board_reset) err("the board stays in reset");
-    case (part) 0: menu_and_input(); 3, 4: analog(); 5: waiting(); 6: lates(); default: the_picture(); endcase
+    case (part) 0: menu_and_input(); 3, 4: analog(); 5: waiting(); 6: lates(); 7: monitor_type(); default: the_picture(); endcase
     $display("  pictures in each buffer: %0d %0d %0d %0d", nb[0], nb[1], nb[2], nb[3]);
     if (part != 0 && nb[0] * 4 < nb[0] + nb[1] + nb[2] + nb[3]) err("the first buffer, MiSTer's screenshot, has few of the pictures");
     if (dut.u_hps.fpga_interfaces.n_bad0 != 0) err("writes outside the picture's memory");
@@ -208,6 +208,18 @@ task automatic raster(input string what, input int lc, input int two, input int 
     if (act != 0 && (af_lit != 640 * act || af_bad != 0)) err({what, ": the picture"});
 endtask
 task automatic opts(input logic [31:0] v); cmd('{16'h001E, v[15:0], v[31:16], 0, 0, 0, 0, 0, 0}); endtask
+// a new session: the board starts again
+int ses = 1;
+task automatic again();
+    ses++; `M[CT + 'h30/8] = {32'd0, 12'(ses), 20'd0}; #400_000;
+    if (!dut.in_sess) err("no session");
+    repeat (4) @(posedge dut.vid_vs);
+endtask
+// the epoch is acknowledged with bit 25 in memory as the raster has it
+always @(posedge dut.in_sess) begin
+    wait (dut.host.session || !dut.in_sess);
+    if (dut.host.session && dut.host.mon_put != dut.mon24) err("a session with an old Monitor Type at 0x2010");
+end
 task automatic start_picture();
     opts(32'h0200_0000);                                             // Monitor Type 24 kHz
     frc = 1;
@@ -218,6 +230,28 @@ task automatic start_picture();
     #300_000;
     wait (dut.run);
     wait (dut.shown); repeat (2) @(posedge hdmi_vs);
+endtask
+task automatic monitor_type();
+    start_picture();
+    // Monitor Type at 15 kHz: at 31 kHz the raster and the game have 24 kHz all the same
+    opts(32'h0000_0000); again();
+    if (!dut.board.opt15 || (rd('h2010) >> 25 & 1) != 0 || dut.sc_run) err("Auto: not the 15 kHz picture");
+    opts(32'h0000_0002); #5_000_000;
+    if (!dut.board.opt15 || (rd('h2010) >> 25 & 1) != 0 || !dut.sc_run) err("Monitor Type changes in a session");
+    again();
+    if (dut.board.opt15 || (rd('h2010) >> 25 & 1) == 0) err("31 kHz with Monitor Type at 15 kHz: not the 24 kHz picture");
+    raster("480p, Monitor Type 15 kHz", 2033, 1050, 480, 0);
+    picture("HDMI beside it");
+    // back to Auto in the session: what a 15 kHz monitor gets is not the raw 24 kHz raster
+    opts(32'h0000_0000); #1_000_000;
+    if (dut.board.opt15 || !dut.sc_run || dut.vid_31k) err("31 kHz to Auto in a session: the raw raster at 24 kHz on the analog output");
+    opts(32'h0000_0004); again();
+    if (!dut.board.opt15 || (rd('h2010) >> 25 & 1) != 0) err("Analog video at 15 kHz: not the 15 kHz picture");
+    // Pinedra Collection's value for 31 kHz, written together with the session's start
+    opts(32'h0000_0000); #1_000_000;
+    `M[CT + 'h68/8] = {32'h444C_4F48, 32'h0006_0002}; again();
+    if (dut.board.opt15 || (rd('h2010) >> 25 & 1) == 0) err("31 kHz held by 0x68: not the 24 kHz picture");
+    `M[CT + 'h68/8] = 0;
 endtask
 task automatic analog();
     longint d;
@@ -252,8 +286,7 @@ task automatic analog();
     raster("576i", 4096, 625, 288, 1);
     opts(32'h0200_0000); #100_000;
     raster("the game's 24 kHz", 2560, 856, 0, 0);
-    opts(32'h0000_0000);
-    repeat (4) @(posedge dut.vid_vs);
+    opts(32'h0000_0000); again();
     raster("the game's picture at 15 kHz", 4174, 525, 0, 0);
     end
     if (dut.st_under != 0) err($sformatf("%0d underruns", dut.st_under));

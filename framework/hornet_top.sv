@@ -7,7 +7,7 @@
 //
 // Clocks:
 //   clk        64 MHz (PLL from CLK2): the board, its picture (vid_ce), the analog path, the word bus and both command
-//              parts, SDRAM and DDR3 port 1; SDRAM's own clock is the same at 180 degrees
+//              parts, SDRAM and DDR3 port 1; SDRAM's own clock is the same at 270 degrees
 //   clk_dsp    51.2 MHz from the same PLL, the SHARC's (asynchronous to clk in the SDC; the board crosses it)
 //   clk_hdmi   the HDMI pixel clock (the reconfigurable PLL from CLK1): the scaler, its overlay
 //   clk_user   the HPS's 100 MHz, memory port 0: the picture's writer, the output's reader and the scanout's
@@ -225,6 +225,13 @@ module hornet_top #(
     logic [36:0]  pad_ev;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [127:0] opt;
+    logic         vid_31k;
+    // Monitor Type as the raster and the ARM have it (0x2010 bit 25): an analog output at 31 kHz comes from the stored
+    // picture, so the game draws the whole frame for it, and for HDMI. It stands from a session's start to its end: a game
+    // reads it at power-on
+    logic         mon24, in_sess;
+    logic [1:0]   an_opt;
+    always_ff @(posedge clk) if (!in_sess) mon24 <= opt[25] || an_opt == 2'd1 || (an_opt != 2'd2 && cfg[4]);
     /* verilator lint_on UNUSEDSIGNAL */
     logic [287:0] vmeas;
     logic [15:0] osd_hide, opt_new;                  // the menu lines hidden; the option word's bits 15:0 as the ARM sets them
@@ -370,8 +377,9 @@ module hornet_top #(
         .fb_shown(32'h3F40_0000 + {6'h0, v_shown}),
         .ps2_key(key), .ps2_mouse(mouse), .ps2_mouse_ext(mouse_ext), .joy0(pad), .joy1(32'd0),
         .joy0_l(stick_l), .joy0_r(stick_r), .joy1_l(16'd0), .pads(pad_ev), .st_port({16'd0, st_under, st_stall}), .st_late,
-        .st_wait({wait_max != 24'd0, 1'b1}), .pos_set, .pos, .wait_max, .scan_cfg, .area, .status(opt[63:0]),
-        .osd_hide, .weave, .str_we, .str_wa, .str_wd, .ar_held, .ar_full, .opt_set, .opt_new
+        .st_wait({wait_max != 24'd0, 1'b1}), .pos_set, .pos, .wait_max, .scan_cfg, .area,
+        .status({opt[63:26], mon24, opt[24:0]}),
+        .osd_hide, .weave, .str_we, .str_wa, .str_wd, .ar_held, .ar_full, .an_opt, .in_sess, .opt_set, .opt_new
     );
 
     wire        d_we, d_ready;
@@ -392,7 +400,7 @@ module hornet_top #(
         .c_req, .c_addr, .c_ack, .c_rdata,
         .s_read(bs_read), .s_addr(bs_addr), .s_burst(bs_burst), .s_waitn(bs_waitn), .s_rvalid(bs_rvalid), .s_rdata(bs_rdata), .s_rdata_hi(bs_rdata_hi),
         .border(opt[77]), .vid_ce, .vid_de(), .vid_x(), .vid_y(), .vid_r, .vid_g, .vid_b,
-        .vid_hb, .vid_vb, .vid_hs, .vid_vs, .vid_f1, .opt15(!opt[25]), .vid_overrun(),
+        .vid_hb, .vid_vb, .vid_hs, .vid_vs, .vid_f1, .opt15(!mon24), .vid_overrun(),
         .vid_late, .vid_late_line, .vid_ready, .vid_checked, .vid_ready_k, .vid_ready_v,
         .v_fbw_read(bm_read[0]),  .v_fbw_write(bm_write[0]),  .v_fbw_waitn(bm_waitn[0]),
         .v_fbcw_read(bm_read[1]), .v_fbcw_write(bm_write[1]), .v_fbcw_waitn(bm_waitn[1]),
@@ -475,7 +483,8 @@ module hornet_top #(
     // The settings are Pinedra's (its doc/CORE.md section 7): option bits 6:1 and 24:8, or the control block's 0x48, 0x70
     // and 0x78, and 0x8018 for the visible area. The game's raster is shown as long as it is what they ask for; with
     // Monitor Type at 24 kHz and Analog video at Auto it always is, since such a monitor shows neither of the scanout's rates.
-    logic        vid_31k, vid_50hz, vsync_analog, use_scan;
+    // A game that draws at 24 kHz for 31 kHz's sake (mon24) is never shown so: it has the scanout when the setting changes.
+    logic        vid_50hz, vsync_analog, use_scan;
     logic [1:0]  vid_lines, pos_mix;
     logic [4:0]  pos_h, pos_v, pos_area;
     always_ff @(posedge clk) begin
@@ -487,7 +496,7 @@ module hornet_top #(
         pos_v        <= pos_set ? pos[12:8] : opt[17:13];
         pos_mix      <= pos_set ? pos[17:16] : opt[19:18];
         pos_area     <= area[5] ? area[4:0] : opt[24:20];
-        use_scan     <= vid_31k || (opt[2:1] == 2'd2 && opt[25]) || (!opt[25] && (vid_50hz || vid_lines != 2'd0 ||
+        use_scan     <= vid_31k || (mon24 && !opt[25]) || (opt[2:1] == 2'd2 && opt[25]) || (!opt[25] && (vid_50hz || vid_lines != 2'd0 ||
                         (pos_mix != 2'd0 && pos_mix != 2'd3) || pos_area != 5'd0 || scan_cfg != 80'd0));
     end
 
@@ -680,13 +689,15 @@ module hornet_top #(
 
     // the HDMI pins: their registers, and the clock turned round so that the transmitter takes
     // the data in the middle of a pixel. The pins are at one edge of the chip and the picture
-    // is made wherever there is room: two registers on the way (one still on the pixel clock,
-    // one on the pins' clock, where the choice for direct video is made).
-    logic [26:0] hp1, hp2;
+    // is made wherever there is room: four registers on the way (one still on the pixel clock,
+    // three on the pins' clock, where the choice for direct video is made).
+    logic [26:0] hp1, hp2, hp3, hp4;
     always_ff @(posedge clk_hdmi) hp1 <= {h_de, h_hs, h_vs, hk_rgb};
     always_ff @(posedge clk_hout) begin
         hp2 <= dv ? {d_de, d_hs, d_vs, d_rgb} : hp1;
-        {hdmi_de, hdmi_hs, hdmi_vs, hdmi_d} <= hp2;
+        hp3 <= hp2;
+        hp4 <= hp3;
+        {hdmi_de, hdmi_hs, hdmi_vs, hdmi_d} <= hp4;
     end
     clk_pin u_hck (.clk(clk_hout), .run(1'b1), .oe(1'b1), .pin(hdmi_clk));
 

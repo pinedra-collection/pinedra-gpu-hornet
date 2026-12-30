@@ -88,6 +88,8 @@ module arm_host #(
     output logic [9:0]  str_wa,
     output logic [7:0]  str_wd,
     output logic        ar_held, ar_full,   // the ARM holds option bit 7, Aspect ratio: 1 full screen
+    output logic [1:0]  an_opt,         // option bits 2:1, Analog video: the held ones as soon as they are read from 0x68
+    output logic        in_sess,        // a session is on: its program has started, or is about to
     output logic        opt_set,        // status_set, with opt_new as status_in[15:0]
     output logic [15:0] opt_new
 );
@@ -102,6 +104,8 @@ typedef enum logic [2:0] { K_POLL, K_RING, K_DATA, K_WORD, K_LINES } k_t;
 m_t  m;
 c_t  c;
 wire run_m = m == M_RUN;
+logic mon_v, mon_put;                   // option bit 25, Monitor Type, as it was last written to 0x2010
+wire  st_ok = mon_v && mon_put == status[25];   // a game reads it as soon as its session is acknowledged
 logic [15:0] comm_n;                    // COMM writes taken by the board
 logic [31:0] hr_rdata_q;
 logic        rf_make;                   // a ring burst is made up, of rf_mn beats
@@ -349,7 +353,7 @@ always_ff @(posedge clk) begin
     M_SESS2: if (!pw_v && lt_i != 2'd3) begin
         pw_v <= 1'b1; pw_be <= 8'hFF; pw_a <= CTRL + 32'h8020 + {27'd0, lt_i, 3'b000}; pw_d <= st_late[64 * lt_i +: 64];
         lt_i <= lt_i + 2'd1;
-    end else if (!s0_f && !s8_f && !pw_v) begin session <= 1'b1; tmr <= 16'd0; m <= M_RUN; end
+    end else if (!s0_f && !s8_f && !pw_v && st_ok) begin session <= 1'b1; tmr <= 16'd0; m <= M_RUN; end
     default: begin
         if (tmr >= 16'(POLL - 1) && !pl_v) begin tmr <= 16'd0; pl_v <= 1'b1; end
         if (pl_done) begin lt_c <= lt_c + 6'd1; if (&lt_c) lt_due <= PF; end
@@ -533,6 +537,8 @@ always_ff @(posedge clk) begin
     if (disp_d[2]) vbl_n <= vbl_n + 16'd1;
     if (disp_new) begin fb_put <= fb_shown; disp_on <= 1'b1; end
     j1 <= joy1; l1 <= joy1_l;
+    if (go_br && br_addr[28:0] == 29'((CTRL + 32'h2010) >> 3)) begin mon_v <= 1'b1; mon_put <= br_din[25]; end
+    if (rst) mon_v <= 1'b0;
     pad_in <= go_br && br_addr[28:8] == IN_RING[28:8] && br_din[47:44] == pad_ev[35:32];
     if (pad_in) pad_out <= 1'b0;
     if (!pad_out) begin
@@ -553,6 +559,8 @@ input_bridge #(.CTRL(CTRL)) u_input (
 logic [31:0] p_hold_q;
 wire  [15:0] hold_m = p_hold_q[31:16], hold_v = p_hold_q[15:0];
 assign ar_held = hold_m[7], ar_full = hold_v[7];
+assign an_opt = (status[2:1] & ~hold_m[2:1]) | (hold_v[2:1] & hold_m[2:1]);
+assign in_sess = session || m == M_SESS2;
 logic [11:0] opt_gap;
 always_ff @(posedge clk) begin
     if (run_m && pl_done) p_hold_q <= p_hold;

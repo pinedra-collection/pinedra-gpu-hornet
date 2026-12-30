@@ -29,7 +29,7 @@ module  core_pll_u(
 		.phase_shift0("0 ps"),
 		.duty_cycle0(50),
 		.output_clock_frequency1("64.000000 MHz"),
-		.phase_shift1("7812 ps"),
+		.phase_shift1("11719 ps"),
 		.duty_cycle1(50),
 		.output_clock_frequency2("51.200000 MHz"),
 		.phase_shift2("0 ps"),

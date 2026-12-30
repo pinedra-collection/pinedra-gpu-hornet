@@ -131,7 +131,7 @@ Bit 3 of 0x8014 is set, and bit 4 with the counts at 0x8020 (15 in beta 20261230
 | 0x70, 0x78 | a program's refresh, with "SCAN" at 0x7C. For Pinedra's five modes only: with Analog video at Auto it brings them in at 15 kHz, unless Monitor Type is 24 kHz |
 | 0x8018 | [15] with [12:8]: the visible area, 100 % less so many hundredths (20 at most), in place of option bits 24:20 |
 | 0x2008 | [17] is 1, HDMI can wait; [18] it is asked to. [16] stays 0, the count is the game's vblank whatever "VSync follows" says |
-| 0x2010 | bits 24:1 are Pinedra's Video page |
+| 0x2010 | bits 24:1 are Pinedra's Video page. Bit 25, Monitor Type, is 1 as well when the analog output is at 31 kHz: chosen, or held by 0x68, or at Auto with `forced_scandoubler`. That output is made from the stored picture, so the game draws the whole frame at 24 kHz, for HDMI too. Bit 25 stands from a session's start to its end, and the raster goes by the same value; before a session it follows the settings. What 0x68 holds counts if it was written before the session's epoch |
 | option bit 77 | "Sinden border", with bit 5 of 0x8014: a white border for a Sinden light gun's camera, 16 pixels of the game's at the sides and at the bottom, 8 lines at the top, 4 black ones inside it. It covers the picture's outermost pixels, on HDMI and on the analog output. The core reads the bit itself; no control word has it. Its menu has no line for it: a light gun game's text puts `O[77],Sinden border,Off,On;`. The bit is HNG64's too |
 | 0x2800 | pads 1 to 6 with both sticks, types 3 to 14 |
 

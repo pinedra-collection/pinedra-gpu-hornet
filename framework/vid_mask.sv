@@ -18,11 +18,11 @@
 // set of them. The mask off, every factor is 16 and the picture leaves as it came.
 //
 // The masked picture leaves four clocks after the one that comes in (i_rgb). The counters
-// run on de and vs a clock early (vid_scale.sv's de_e, vs_e); the cell's address is taken from
+// run on de and vs two clocks early (vid_scale.sv's de_e, vs_e); the cell's address is taken from
 // them in the clock after (a choice of two, nothing else in front of the cell: the counters'
 // next values ahead of the cell's address register, which Quartus takes into the cell itself,
-// missed 148.5 MHz by up to 0.27 ns in core 1.6.0's sweep) and the entry read in the next, while
-// the pixel waits a clock (c0). The entry is made into a factor a colour (16 + A or B), the three
+// missed 148.5 MHz by up to 0.27 ns in core 1.6.0's sweep), the entry read in the next, and made
+// into a factor a colour (16 + A or B) while the pixel comes in, with a register more for the way (f0). The three
 // products are a DSP block's in the next clock, and the last divides by 16 and keeps the result
 // within 255. That is where the HDMI overlay (osd_layer.sv) has the same pixel in its fourth
 // register: it lays the menu over this picture too, so the menu itself is never masked (o_rgbx
@@ -39,12 +39,12 @@ module vid_mask (
 
     input  logic        vclk,                        // the video's side
     input  logic [23:0] i_rgb,
-    input  logic        i_de_e, i_vs_e,              // de and vs of i_rgb, a clock early
+    input  logic        i_de_e, i_vs_e,              // de and vs of i_rgb, two clocks early
     output logic [23:0] o_rgb                        // four clocks after i_rgb
 );
     // ---- the cell ----
     logic [7:0]  ma;                                 // the entry of the pixel that comes in next
-    logic [10:0] eq, e;                              // it, read; and in a register with the pixel
+    logic [10:0] eq, e;                              // it, read; and in a register, a clock before the pixel
     lut_ram #(.AW(8), .DW(11)) u_cell (.wclk(clk), .we(m_we), .wa(m_wa), .wd(m_wd), .ra(ma), .q(eq));
     always_ff @(posedge vclk) e <= eq;
 
@@ -69,8 +69,8 @@ module vid_mask (
     end
 
     // ---- where the pixel is in the cell ----
-    // ux, uy: the entry across and down of the pixel after the one that comes in (de and vs are a
-    // clock early here); hx, hy: its first or second half where doubled. The next pixel's are
+    // ux, uy: the entry across and down of the pixel after the one that comes in (de and vs are
+    // two clocks early here); hx, hy: its first or second half where doubled. The next pixel's are
     // worked out with this one, its address from them a clock later.
     logic [3:0]  ux, uy;
     logic        hx, hy;
@@ -95,7 +95,7 @@ module vid_mask (
     end
 
     // ---- the factors, the products, the result ----
-    logic [4:0]  f [3];
+    logic [4:0]  f0 [3], f [3];                      // f0 for the way to the DSP blocks
     logic [7:0]  c0 [3], c1 [3];
     logic [12:0] p [3];
     /* verilator lint_off UNUSEDSIGNAL */
@@ -106,7 +106,8 @@ module vid_mask (
     always_ff @(posedge vclk) begin
         for (int c = 0; c < 3; c++) begin
             // c = 0 blue (entry bit 8), 1 green (9), 2 red (10)
-            f[c]  <= !on ? 5'd16 : e[8 + c] ? {1'b1, e[7:4]} : {1'b0, e[3:0]};
+            f0[c] <= !on ? 5'd16 : e[8 + c] ? {1'b1, e[7:4]} : {1'b0, e[3:0]};
+            f[c]  <= f0[c];
             c0[c] <= i_rgb[c*8 +: 8];
             c1[c] <= c0[c];
             p[c]  <= c1[c] * f[c];

@@ -22,7 +22,7 @@ upstream; if any of it is ever offered there, that has to be said with it.
 | `scanout.sv` | Pinedra GPU's `rtl/core/scanout.sv`: at 64 MHz, with the visible area (its header) |
 | `scan_port.sv`, `sync_move.sv` | written new: the scanout's way to the stored picture; the game's raster with its syncs moved |
 | `ip/yc_sin.mif` | from `mk_yc_sin.py` |
-| `ip/core_pll_u.v` | 64 MHz, the same at 180 degrees, 51.2 MHz |
+| `ip/core_pll_u.v` | 64 MHz, the same at 270 degrees, 51.2 MHz |
 | `ip/intel.qip`, `pre_flow.tcl` | `pll_core_one.v` is made at the start of a build, by `pre_flow.tcl` in place of `ip/pll_one.sh` |
 
 `rtl/mister/pic_writer.sv` stores the scanout's picture. The rest is as it came.
